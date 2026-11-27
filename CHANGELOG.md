@@ -4,6 +4,15 @@
 
 ### Changed
 
+* Every exact schedule's p-code changes: an unpredicated write is no longer wrapped in its
+  always-true commit guards (the predicate test, and for a load or store without an internal
+  branch the raw-write test). Until the decompiler removed those dead edges, parameter and
+  return recovery saw the value from before an earlier call or path merge into the write,
+  so call arguments, return values and the A5 half of 64-bit returns were dropped
+  (`pair(iVar1,7)` printed `pair()`). Functions without calls change too. A write under a
+  predicate keeps its guards, so an argument written under one can still be dropped.
+  Recorded reviews pin the generated p-code, so each enabled schedule is refused as stale
+  until it is reviewed and enabled again.
 * The analysis languages lift `LDNW`, `LDNDW`, `STNW` and `STNDW` as one 4- or 8-byte
   access instead of one access per byte. The decompiler merged the byte loads step by
   step and could keep some of them, so a device word read through `LDNDW` was read twice
@@ -79,9 +88,6 @@
   flight is refused. A pointer known at the branch to be a function's entry is a direct
   `CALL`; a second call site through an unknown pointer is refused, since the decompiler
   would print both `CALLIND`s with one callee. `opaque-calls` checks both endian modes.
-  An unpredicated write is no longer wrapped in its always-true commit guards: until the
-  decompiler removed the dead edge, parameter recovery saw the value from before an earlier
-  call merge into the write and dropped the argument (`pair(iVar1,7)` printed `pair()`).
 
 * A jump into another function that is reached with a link of its own function in B3 on one
   path and something else on another is warned (`C6000 Split Link`, issue #151): the callee

@@ -917,7 +917,7 @@ function is refused as an alternate entry.
 ## Exact schedules that call out
 
 `opaque-calls.py IMAGE [be]` with `C6000OpaqueCallsTest.java` (with `prepare` as a
-pre-script, which declares the twelve functions and `int leaf(int)`) checks `cl6x` 8.3.15
+pre-script, which declares the fourteen functions and `int leaf(int)`) checks `cl6x` 8.3.15
 words. `dcall` (1040) sets B3 with `MVKL`/`MVKH` in the delay slots of `B leaf`, `copylink`
 (10c0) copies the link from A3, and `predlink` (1100) writes it under the call's own
 `[!A1]`: each must be reviewed, activated and decompiled to `leaf(5)`, `leaf(3)` and
@@ -929,8 +929,12 @@ refused. `loadcall` (1140), whose `LDW` lands in the callee's cycles,
 and `nolink` (1180), whose link is written under an `[A1]` the path does not know, must be
 refused, although the call analyzer marks `nolink`'s jump a tail call. `twoarg` (1280) calls
 `leaf(5)`, then the undeclared `pair` (12c0) with `MVK 7,B4` in that call's delay slots, and
-must show `,7)`: with every unpredicated write still behind its always-true guard it prints
-`pair()`. Without the change every case is refused as flow entering another function or
+must show `iVar1 = leaf(5);` and `pair(iVar1,7);`; `ldarg` (1300) loads B4 with `LDW` in the
+branch packet and must show `pair(iVar1,in_stack_00000000);`, and `mparg` (1340) writes it
+with an `MPY` landing at E2 and must show `pair(iVar1,0x31);`. With every unpredicated write
+still behind its always-true guards they print `pair()`; with only the predicate guard dropped,
+`ldarg` still does. An argument written under a predicate (`[B0] MVK 7,B4`) is still
+dropped and is not checked. Without the change every case is refused as flow entering another function or
 an unresolved register branch.
 
 ## Transfers native lifting cannot place (issues #64-#66)

@@ -48,10 +48,6 @@ public final class C6000PipelineCompiler {
     /** cycleStarts marker for a contracted idle advance; never a memory address. */
     public static final long POST_RETURN_IDLE_PC=-2L;
     private StoreTailContract storeTailContract;
-    // Local (gate model, exactcheck SPEC.md): a direct call drains in-flight writes, CALLs, and resumes at the proved B3 link.
-    private record OpaqueCall(long site,long target,Long continuation,boolean ret) {} // continuation null: tail call
-    private final Map<Long,OpaqueCall> opaqueCalls=new HashMap<>(); // keyed by an idle marker pc, never a memory address
-    private static final long LINK_CONST=-0x1000L; // ReturnFlow key: B3's exact constant on this path
     private final List<StoreTailBoundary> storeTailBoundaries=new ArrayList<>();
 
     public StoreTailResult compileStoreTail(StoreTailContract contract)throws Exception {
@@ -408,7 +404,9 @@ public final class C6000PipelineCompiler {
         Flight(long pc,int age,int predicateTruth){this(pc,age,predicateTruth,-1);}
     }
 
-    private record Branch(long pc,int age,long target,boolean returns){
+    private record Branch(long pc,int age,long target,boolean returns,boolean pointer){
+        // pointer: a register branch that is not a return, whose target slot is kept for a call through it
+        Branch(long pc,int age,long target,boolean returns){this(pc,age,target,returns,false);}
     }
 
     private record Hazard(long pc,List<Long> registers,boolean predicateUnchanged){
@@ -421,7 +419,8 @@ public final class C6000PipelineCompiler {
     private record LoopCell(List<Insn> source,List<Insn> buffered,int mask,long nextPc) {}
     private record LoopPlan(long start,String kind,int ii,int fetchDelay,int cap,List<LoopCell> cells,long postPc) {}
     private static final long NO_CALL=-1,ENTRY_LINK=-2;
-    private record ReturnFlow(long activeCall,Map<Long,Long> links) {}
+    // constants: GPRs holding an exact value that is, or may become (MVKL before MVKH), a code address of this function
+    private record ReturnFlow(long activeCall,Map<Long,Long> links,Map<Long,Long> constants) {}
     private record State(long pc,int idle,List<Flight> flights,List<Branch> branches,List<Hazard> hazards,LoopFrame loop,PredicateFacts facts,ReturnFlow returns){
     }
 
@@ -1017,7 +1016,7 @@ public final class C6000PipelineCompiler {
             incoming=List.of(new Hazard(-1,entryWrites));
             b.op(PcodeOp.COPY,slot("hazard",-1,0,0,1),c(1,1));
         }
-        State start=new State(entry.getOffset(),0,List.of(),List.of(),incoming,null,PredicateFacts.unknown(),new ReturnFlow(NO_CALL,Map.of(program.getRegister("B3").getAddress().getOffset(),ENTRY_LINK)));
+        State start=new State(entry.getOffset(),0,List.of(),List.of(),incoming,null,PredicateFacts.unknown(),new ReturnFlow(NO_CALL,Map.of(program.getRegister("B3").getAddress().getOffset(),ENTRY_LINK),Map.of()));
         state(start);
         int processed=0;
         while(processed<states.size()){
@@ -1033,7 +1032,6 @@ public final class C6000PipelineCompiler {
                 if(!s.flights().isEmpty()||!s.branches().isEmpty()||s.loop()!=null)throw fail("store-tail endpoint still has pending effects");
                 b.jump(PcodeOp.BRANCH,"exit",null);continue;
             }
-            if(s.idle()==0&&opaqueCalls.containsKey(s.pc())){emitOpaqueCall(s,opaqueCalls.get(s.pc()));continue;}
             if(closedCall!=null&&closedCall.stopPc()!=null&&s.pc()==closedCall.stopPc()&&s.idle()==0){closeClosedTrace(s);continue;}
             if(closedCall!=null&&s.idle()==0&&!closedPackets.contains(s.pc()))throw fail("closed-call entered undeclared packet");
             if(traceContract!=null&&s.pc()==traceContract.stopPc()&&s.idle()==0){closeTrace(s);continue;}
@@ -1234,8 +1232,8 @@ public final class C6000PipelineCompiler {
                     landing=branch;
                 }
                 else{
-                    nextBranches.add(new Branch(branch.pc(),branch.age()+1,branch.target(),branch.returns()));
-                    if(branch.returns())copy(moves,slot("target",branch.pc(),branch.age()+1,0,4),slot("target",branch.pc(),branch.age(),0,4));
+                    nextBranches.add(new Branch(branch.pc(),branch.age()+1,branch.target(),branch.returns(),branch.pointer()));
+                    if(branch.returns()||branch.pointer())copy(moves,slot("target",branch.pc(),branch.age()+1,0,4),slot("target",branch.pc(),branch.age(),0,4));
                     if(closedCall!=null&&closedCalls.containsKey(branch.pc()))copy(moves,slot("call_target",branch.pc(),branch.age()+1,0,4),slot("call_target",branch.pc(),branch.age(),0,4));
                 }
             }
@@ -1249,15 +1247,11 @@ public final class C6000PipelineCompiler {
                         long site=s.returns().activeCall();var plan=closedCalls.get(site);
                         if(plan!=null){if(landing.pc()!=plan.calleeReturnPc())throw fail("closed-call undeclared callee return");closedBoundary("CALL_RETURN",landing,nextFlights,hazards,plan);nextPc=plan.continuation();}
                         else nextPc=callpContinuation(decode(site));
-                        returnFlow=new ReturnFlow(NO_CALL,returnFlow.links());
+                        returnFlow=new ReturnFlow(NO_CALL,returnFlow.links(),returnFlow.constants());
                     }
                     else if(traceContract!=null)nextPc=continueReturn(landing,nextFlights,nextBranches,issueBranch,loop);
                     // an instruction whose predicate was false at issue does nothing more (SPRUFE8B 3.6)
                     else if(storeTailContract!=null){storeTailReturn(s,landing,live(nextFlights),nextBranches,issueBranch,loop,hazards);continue;}
-                    else if(ordinarySchedule()&&!live(nextFlights).isEmpty()&&nextBranches.isEmpty()&&issueBranch==null&&loop==null){
-                        nextPc=drainedReturn(landing);
-                        for(var flight:nextFlights)idle=Math.max(idle,decode(flight.pc()).latency()-flight.age());
-                    }
                     else {
                         if(!live(nextFlights).isEmpty()||!nextBranches.isEmpty()||issueBranch!=null)throw fail("return leaves architectural pipeline effects pending; source="+s+"; next="+nextFlights);
                         if(closedCall!=null){if(!Objects.equals(landing.pc(),closedCall.callerReturnPc()))throw fail("closed-call undeclared return");closedBoundary("CALLER_RETURN",landing,nextFlights,hazards,closedCall);var writes=closedHazards(hazards);if(closedExitWrites!=null&&!closedExitWrites.equals(writes))throw fail("closed-call incompatible return hazards");closedExitWrites=writes;}
@@ -1265,15 +1259,14 @@ public final class C6000PipelineCompiler {
                         if(loop!=null){var tsr=program.getRegister("TSR");b.op(PcodeOp.INT_AND,new Varnode(tsr.getAddress(),4),new Varnode(tsr.getAddress(),4),c(0xffffbfffL,4));}
                         b.jump(PcodeOp.BRANCH,"exit",null);continue;
                     }
-                } else if(opaqueLanding(s,landing)){
-                    nextPc=opaqueCall(landing,returnFlow,nextFlights,nextBranches,issueBranch,loop);
-                    for(var flight:nextFlights)idle=Math.max(idle,decode(flight.pc()).latency()-flight.age());
+                } else if(callsOut(s,landing)){
+                    callOut(s,landing,nextPc,returnFlow,nextFlights,nextBranches,issueBranch,loop!=null||loopStart!=null);continue;
                 } else {
                     var plan=closedCalls.get(landing.pc());boolean call=plan!=null||decode(landing.pc()).name().equals("CALLP");
                     if(call){
                         if(s.returns().activeCall()!=NO_CALL)throw fail("nested closed call requires a call-stack contract");
                         if(plan!=null)closedBoundary("CALL_ENTER",landing,nextFlights,hazards,plan);
-                        var links=new HashMap<>(returnFlow.links());if(plan!=null&&!decode(landing.pc()).name().equals("CALLP"))links.put(callLinkRegister(decode(landing.pc())).getAddress().getOffset(),landing.pc());returnFlow=new ReturnFlow(landing.pc(),Map.copyOf(links));
+                        var links=new HashMap<>(returnFlow.links());if(plan!=null&&!decode(landing.pc()).name().equals("CALLP"))links.put(callLinkRegister(decode(landing.pc())).getAddress().getOffset(),landing.pc());returnFlow=new ReturnFlow(landing.pc(),Map.copyOf(links),returnFlow.constants());
                     }else if(closedCall!=null&&!closedInternalBranches.contains(landing.pc()))throw fail("closed-call undeclared direct landing");
                     nextPc=landing.target();
                 }
@@ -1335,14 +1328,16 @@ public final class C6000PipelineCompiler {
         var listed=program.getListing().getInstructionAt(instruction.getAddress());boolean provenCall=listed!=null&&listed.getFlowOverride()==ghidra.program.model.listing.FlowOverride.CALL;
         boolean returns=!call&&register!=null&&(source.returns().activeCall()!=NO_CALL?origin!=null&&origin==source.returns().activeCall():origin!=null&&origin==ENTRY_LINK||register.getName().equals("B3")&&!provenCall);
         if(closedCall!=null&&!call&&register!=null){var active=closedCalls.get(source.returns().activeCall());if(active!=null&&at!=active.calleeReturnPc()||active==null&&!Objects.equals(at,closedCall.callerReturnPc()))throw fail("closed-call undeclared register edge");}
-        if(register!=null&&!returns&&!call)throw fail("unresolved register branch "+instruction);
+        // any other register branch may call through a pointer: its landing decides (callOut); B3 stays issue #39's
+        boolean pointer=register!=null&&!returns&&!call&&ordinarySchedule()&&register.getName().matches("A([0-9]|[12][0-9]|3[01])|B([0-24-9]|[12][0-9]|3[01])");
+        if(register!=null&&!returns&&!call&&!pointer)throw fail("unresolved register branch "+instruction);
         // SPRUFE8B B IRP p.155, B NRP p.157: the target is IRP or NRP, neither a register operand nor a displacement.
-        if(plan==null&&!returns&&instruction.getAddress(0)==null)throw fail("unresolved branch target "+instruction);
-        long target=plan!=null?plan.callee().start():returns?0:instruction.getAddress(0).getOffset();
+        if(plan==null&&!returns&&!pointer&&instruction.getAddress(0)==null)throw fail("unresolved branch target "+instruction);
+        long target=plan!=null?plan.callee().start():returns||pointer?0:instruction.getAddress(0).getOffset();
         if(call)b.op(PcodeOp.COPY,slot("call_target",at,1,0,4),register==null?c(target,4):captured.get(at).get(register.getAddress().getOffset()));
         if(callerTail!=null&&!returns){if(!callerTail.callee().contains(target))throw fail("caller-tail callee branch leaves declared scope");validateCallerTailTarget(target);}
-        if(returns)b.op(PcodeOp.COPY,slot("target",at,1,0,4),captured.get(at).get(register.getAddress().getOffset()));
-        List<Branch> yes=new ArrayList<>(branches);yes.add(new Branch(at,1,target,returns));
+        if(returns||pointer)b.op(PcodeOp.COPY,slot("target",at,1,0,4),captured.get(at).get(register.getAddress().getOffset()));
+        List<Branch> yes=new ArrayList<>(branches);yes.add(new Branch(at,1,target,returns,pointer));
         if(Set.of("BDEC","BPOS").contains(issueBranch.name())) {
             // A failed counter test says nothing about the instruction predicate.
             // Preserve raw transfer truth and leave these fact partitions broad.
@@ -1367,55 +1362,93 @@ public final class C6000PipelineCompiler {
 
     private static List<Flight> live(List<Flight> flights){return flights.stream().filter(f->f.predicateTruth()!=0).toList();}
 
-    /** Local, opt-in (-Dc6000.opaqueCalls=true): the exactcheck gate's ABI model, not an upstream contract. */
-    private boolean ordinarySchedule(){return Boolean.getBoolean("c6000.opaqueCalls")&&traceContract==null&&closedCall==null&&callerTail==null&&storeTailContract==null;}
-    private long linkOffset(){return program.getRegister("B3").getAddress().getOffset();}
-    private boolean writesLinkAt(Insn instruction,int phase){long b3=linkOffset();return instruction.outputs().stream().anyMatch(d->d.phase()==phase&&d.offset()<b3+4&&b3<d.offset()+d.size());}
-    private boolean writesLink(Insn instruction,int after){long b3=linkOffset();return instruction.outputs().stream().anyMatch(d->d.phase()>after&&d.offset()<b3+4&&b3<d.offset()+d.size());}
-    private boolean opaqueLanding(State s,Branch landing)throws Exception {
-        if(!ordinarySchedule()||s.returns().activeCall()!=NO_CALL||closedCalls.containsKey(landing.pc())||decode(landing.pc()).name().equals("CALLP"))return false;
+    /** Ordinary function schedules only: traces and closed calls declare their own call edges. */
+    private boolean ordinarySchedule(){return traceContract==null&&closedCall==null&&callerTail==null;}
+    /** A landing on another function's entry, or of a pointer branch: an opaque call (callOut). */
+    private boolean callsOut(State s,Branch landing){
+        if(!ordinarySchedule()||closedCalls.containsKey(landing.pc()))return false;
+        if(landing.pointer())return true;
         var callee=program.getFunctionManager().getFunctionAt(entry.getNewAddress(landing.target()));
         return callee!=null&&!callee.equals(function);
     }
-    /** B3 after an unpredicated E1 constant write; null when not exact. */
-    private Long linkConstant(Insn instruction,Long old){
-        if(!Set.of("MVK","MVKL","MVKH","ADDKPC").contains(instruction.name())||instruction.predicate()!=null)return null;
-        var code=new ArrayList<PcodeOp>();if(old!=null)code.add(new PcodeOp(entry,0,PcodeOp.COPY,new Varnode[]{c(old,4)},arch(linkOffset(),4)));
-        code.addAll(Arrays.asList(instruction.raw()));
-        Long value=C6000LoopCounterProof.constantOutput(program.getLanguage(),code.toArray(PcodeOp[]::new),linkOffset(),4);
+    /**
+     * CALL (CALLIND through a pointer) at a landing on another function's entry and resume at the proven link
+     * with an empty pipeline. The one assumption: nothing in flight crosses the call (refused here on this side,
+     * assumed of the callee's return) and the callee returns through the link (TI EABI: B3, or CALLP's link
+     * register; SPRUFE8B B, CALLP). A link still holding this function's own return address is a tail call.
+     */
+    private void callOut(State s,Branch landing,long fallThrough,ReturnFlow flow,List<Flight> flights,List<Branch> branches,Insn issued,boolean looping)throws Exception {
+        var site=decode(landing.pc());
+        String what=landing.pointer()?"unresolved register branch "+site.instruction()+": ":"flow enters another function at "+entry.getNewAddress(landing.target())+": ";
+        if(s.returns().activeCall()!=NO_CALL)throw fail(what+"call inside a traced call");
+        if(looping||!branches.isEmpty()||issued!=null)throw fail(what+"call has unresolved control effects");
+        var pending=live(flights);
+        if(!pending.isEmpty())throw fail(what+"effects in flight at the call ("+decode(pending.get(0).pc()).instruction()+" at "+entry.getNewAddress(pending.get(0).pc())+")");
+        var linkRegister=callLinkRegister(site);long link=linkRegister.getAddress().getOffset();
+        Long continuation=flow.constants().get(link);
+        if(continuation!=null&&!function.getBody().contains(entry.getNewAddress(continuation)))continuation=null;
+        var listed=program.getListing().getInstructionAt(entry.getNewAddress(landing.pc()));
+        if(landing.pointer()){
+            // a return or a switch never sets B3 to its own return point
+            if(continuation==null||continuation!=fallThrough)throw fail(what+linkRegister.getName()+" does not hold the branch's return point");
+            if(listed!=null&&Arrays.stream(listed.getReferencesFrom()).anyMatch(r->r.getReferenceType().isJump()))throw fail(what+"branch has jump-table targets");
+        }
+        // not the call analyzer's tail-call override: it also marks a jump whose link is set on one path only (issue #151)
+        boolean tail=continuation==null&&Objects.equals(flow.links().get(link),ENTRY_LINK);
+        if(continuation==null&&!tail)throw fail(what+"no exact return link in "+linkRegister.getName());
+        Varnode callee=landing.pointer()?slot("target",landing.pc(),landing.age(),0,4):new Varnode(entry.getNewAddress(landing.target()),4);
+        if(tail){
+            b.op(PcodeOp.COPY,new Varnode(program.getRegister("C6000_PIPE_RET").getAddress(),4),arch(link,4));
+            b.op(PcodeOp.CALL,null,callee);b.jump(PcodeOp.BRANCH,"exit",null);return;
+        }
+        b.op(landing.pointer()?PcodeOp.CALLIND:PcodeOp.CALL,null,callee);
+        // TI EABI: A10-A15 and B10-B15 survive the call; the link holds the continuation again
+        var links=new HashMap<Long,Long>();var constants=new HashMap<Long,Long>();
+        for(var e:flow.links().entrySet())if(calleeSaved(e.getKey()))links.put(e.getKey(),e.getValue());
+        for(var e:flow.constants().entrySet())if(calleeSaved(e.getKey()))constants.put(e.getKey(),e.getValue());
+        constants.put(link,continuation);
+        b.jump(PcodeOp.BRANCH,"node"+state(new State(continuation,0,List.of(),List.of(),List.of(),null,PredicateFacts.unknown().canonical(),new ReturnFlow(NO_CALL,Map.copyOf(links),Map.copyOf(constants)))),null);
+    }
+    private boolean calleeSaved(long offset){
+        for(String bank:List.of("A","B"))for(int k=10;k<16;k++)if(program.getRegister(bank+k).getAddress().getOffset()==offset)return true;
+        return false;
+    }
+    private boolean gpr(long offset){
+        for(String bank:List.of("A","B"))for(int k=0;k<32;k++)if(program.getRegister(bank+k).getAddress().getOffset()==offset)return true;
+        return false;
+    }
+    /** A value that is a code address of this function, or whose low half could become one after an MVKH. */
+    private boolean linkCandidate(long value){
+        long low=function.getBody().getMinAddress().getOffset(),high=function.getBody().getMaxAddress().getOffset();
+        for(long page:new long[]{low&~0xffffL,high&~0xffffL}){long v=page|value&0xffffL;if(v>=low&&v<=high)return true;}
+        return false;
+    }
+    /** The exact value an E1 write leaves: a constant (MVK/MVKL/MVKH/MVKLH, ADDKPC, CALLP's link) or a copy (MV, ADD/OR 0). */
+    private Long exactWrite(Insn instruction,Dest d,Map<Long,Long> before){
+        if(d.flags()||d.size()!=4||!gpr(d.offset()))return null;
+        var copied=copiedSource(instruction);
+        if(copied!=null)return copied.getMinimumByteSize()==4?before.get(copied.getAddress().getOffset()):null;
+        if(!Set.of("MVK","MVKL","MVKH","MVKLH","ADDKPC","CALLP").contains(instruction.name()))return null;
+        var known=new ArrayList<long[]>();Long old=before.get(d.offset());if(old!=null)known.add(new long[]{d.offset(),4,old});
+        // a predicate known on this path (SPRUFE8B 3.6)
+        if(instruction.predicate()!=null)known.add(new long[]{instruction.predicate().getAddress().getOffset(),4,instruction.inverted()?0:1});
+        Long value=C6000LoopCounterProof.constantOutput(program.getLanguage(),instruction.raw(),d.offset(),4,known);
         return value==null?null:value&0xffffffffL;
     }
-    private long opaqueCall(Branch landing,ReturnFlow flow,List<Flight> flights,List<Branch> branches,Insn issued,LoopPlan loop)throws Exception {
-        if(loop!=null||!branches.isEmpty()||issued!=null)throw fail("opaque call has unresolved control effects");
-        Long link=flow.links().get(LINK_CONST);
-        if(link!=null)for(var flight:flights)if(writesLink(decode(flight.pc()),flight.age()))throw fail("opaque call link has a pending writer");
-        if(link==null){
-            var listed=program.getListing().getInstructionAt(entry.getNewAddress(landing.pc()));
-            boolean tail=(Objects.equals(flow.links().get(linkOffset()),ENTRY_LINK)||listed!=null&&listed.getFlowOverride()==ghidra.program.model.listing.FlowOverride.CALL_RETURN);
-            if(!tail)throw fail("opaque call lacks an exact B3 link proof at "+entry.getNewAddress(landing.pc()));
+    private Map<Long,Long> advanceConstants(State source,List<Insn> pack,PredicateFacts facts){
+        var before=source.returns().constants();var after=new HashMap<>(before);var written=new HashSet<Long>();
+        for(var flight:source.flights())if(flight.predicateTruth()!=0)for(var d:decodeKnown(flight.pc()).outputs())if(d.phase()==flight.age()+1)forgetConstant(after,written,d);
+        for(var instruction:pack){int truth=predicateTruth(instruction,facts);if(truth==0)continue;
+            for(var d:instruction.outputs())if(d.phase()==1){Long value=truth>0?exactWrite(instruction,d,before):null;boolean first=forgetConstant(after,written,d);if(first&&value!=null&&linkCandidate(value))after.put(d.offset(),value);}
         }
-        long marker=-0x100000000L-landing.pc();
-        opaqueCalls.put(marker,new OpaqueCall(landing.pc(),landing.target(),link,false));
-        return marker;
+        return Map.copyOf(after);
     }
-    /** Local (gate model): a return lands after its in-flight writes drain. */
-    private long drainedReturn(Branch landing){
-        long marker=-0x100000000L-landing.pc();
-        opaqueCalls.put(marker,new OpaqueCall(landing.pc(),0,null,true));
-        b.op(PcodeOp.COPY,slot("opaque_return",landing.pc(),0,0,4),slot("target",landing.pc(),landing.age(),0,4));
-        return marker;
-    }
-    private void emitOpaqueCall(State s,OpaqueCall call){
-        if(!s.flights().isEmpty()||!s.branches().isEmpty()||s.loop()!=null)throw fail("opaque call still has pending effects");
-        if(call.ret()){b.op(PcodeOp.COPY,new Varnode(program.getRegister("C6000_PIPE_RET").getAddress(),4),slot("opaque_return",call.site(),0,0,4));b.jump(PcodeOp.BRANCH,"exit",null);return;}
-        if(call.continuation()==null)b.op(PcodeOp.COPY,new Varnode(program.getRegister("C6000_PIPE_RET").getAddress(),4),arch(linkOffset(),4));
-        b.op(PcodeOp.CALL,null,new Varnode(entry.getNewAddress(call.target()),4));
-        if(call.continuation()==null){b.jump(PcodeOp.BRANCH,"exit",null);return;}
-        // Callee-saved registers keep their link roles; B3 now holds this continuation.
-        var kept=new HashMap<Long,Long>();
-        for(var link:s.returns().links().entrySet()){if(link.getKey()<0)continue;var register=program.getRegister(program.getAddressFactory().getRegisterSpace().getAddress(link.getKey()),4);if(register!=null&&register.getName().matches("[AB]1[0-5]"))kept.put(link.getKey(),link.getValue());}
-        kept.put(LINK_CONST,call.continuation());
-        b.jump(PcodeOp.BRANCH,"node"+state(new State(call.continuation(),0,List.of(),List.of(),List.of(),null,PredicateFacts.unknown().canonical(),new ReturnFlow(NO_CALL,Map.copyOf(kept)))),null);
+    /** Forget every constant a write overlaps; false when another write this cycle already touched one. */
+    private boolean forgetConstant(Map<Long,Long> constants,Set<Long> written,Dest output){
+        boolean first=true;
+        for(long offset:new ArrayList<>(constants.keySet()))if(output.offset()<offset+4&&offset<output.offset()+output.size())constants.remove(offset);
+        for(long offset=output.offset()&~3L;offset<output.offset()+output.size();offset+=4)if(!written.add(offset))first=false;
+        return first;
     }
     private long callpContinuation(Insn call){
         var link=callLinkRegister(call);Long value=C6000LoopCounterProof.constantOutput(program.getLanguage(),call.raw(),link.getAddress().getOffset(),4);
@@ -1427,12 +1460,7 @@ public final class C6000PipelineCompiler {
         for(var instruction:pack){int truth=predicateTruth(instruction,source.facts());if(truth==0)continue;var copied=copiedSource(instruction);Long origin=copied==null?null:before.get(copied.getAddress().getOffset());if(instruction.name().equals("CALLP"))origin=instruction.instruction().getAddress().getOffset();
             for(var d:instruction.outputs())if(d.phase()==1){Long value=d.size()==4&&d.mask()==-1&&d.sourceWrite()<0?origin:null;if(truth<0&&!Objects.equals(before.get(d.offset()),value))value=null;forgetReturnOutput(after,written,d,value,true);}
         }
-        // Local: B3's exact constant on this path, for the opaque-call link.
-        Long link=before.get(LINK_CONST);
-        for(var flight:source.flights())if(flight.predicateTruth()!=0&&writesLinkAt(decodeKnown(flight.pc()),flight.age()+1))link=null;
-        for(var instruction:pack){int truth=predicateTruth(instruction,source.facts());if(truth!=0&&writesLinkAt(instruction,1))link=truth<0?null:linkConstant(instruction,link);}
-        if(link==null)after.remove(LINK_CONST);else after.put(LINK_CONST,link);
-        return new ReturnFlow(source.returns().activeCall(),Map.copyOf(after));
+        return new ReturnFlow(source.returns().activeCall(),Map.copyOf(after),advanceConstants(source,pack,source.facts()));
     }
     private void forgetReturnOutput(Map<Long,Long> links,Set<Long> written,Dest output,Long value,boolean exact){
         for(String bank:List.of("A","B"))for(int k=0;k<32;k++){long offset=program.getRegister(bank+k).getAddress().getOffset();if(output.offset()>=offset+4||offset>=output.offset()+output.size())continue;
@@ -1488,6 +1516,8 @@ public final class C6000PipelineCompiler {
     }
     private void emitFactTransfer(State source,ReturnFlow returnFlow,List<Insn> pack,long pc,int idle,List<Flight> flights,List<Branch> branches,List<Hazard> hazards,LoopFrame loop,PredicateFacts before){
         var facts=advanceFacts(source,pack,before);
+        // a fork decides predicates of this packet's link writes too (SPRUFE8B 3.6)
+        if(before!=source.facts())returnFlow=new ReturnFlow(returnFlow.activeCall(),returnFlow.links(),advanceConstants(source,pack,before));
         // A backward redirect or buffered time wrap must not turn an entry fact
         // into a loop invariant. Widen to independent unknown values there,
         // but keep a branch loop's truths that only self-guarded writes reach.

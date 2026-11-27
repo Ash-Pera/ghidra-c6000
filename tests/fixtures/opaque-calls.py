@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Build exact-schedule calls out of a function. Usage: IMAGE [be].
+
+Load at 0x1000 with auto-analysis; C6000OpaqueCallsTest.java prepare declares
+the eight functions, as ELF symbols would. Words are TI cl6x 8.3.15 output
+(-mv6740 --no_compress), listed by dis6x (SPRUFE8B 4.2.6, B, MVK/MVKH, ADDKPC):
+
+  1000 leaf     B B3 ; ADD A4,A4,A4 ; NOP 4: returns 2x
+  1040 dcall    MV B3,B13 ; MVK 5,A4 ; B leaf ; MVKL ret1,B3 ; MVKH ret1,B3 ; NOP 3 ;
+                ret1: ADD 1,A4,A4 ; B B13 ; NOP 5: a direct call, leaf(5) + 1
+  1080 rcall    MV B3,B13 ; MVK 9,A4 ; B B4 ; ADDKPC ret2,B3,4 ; ret2: ADD 1,A4,A4 ;
+                B B13 ; NOP 5: a call through the pointer in B4, f(9) + 1
+  10c0 copylink MV B3,B13 ; MVKL ret4,A3 ; MVKH ret4,A3 ; MVK 3,A4 ; B leaf ;
+                MV A3,B3 ; NOP 4 ; ret4: ADD 1,A4,A4 ; B B13 ; NOP 5: the link is a copy
+  1100 predlink MV A4,A1 || MV B3,B13 ; [!A1] B leaf || [!A1] MVKL ret5,B3 ;
+                [!A1] MVKH ret5,B3 || [!A1] MVK 7,A4 ; NOP 4 ; ret5: ADD 2,A4,A4 ;
+                B B13 ; NOP 5: the link is written under the call's own predicate
+  1140 loadcall MV B3,B13 ; B leaf ; MVKL ret6,B3 ; MVKH ret6,B3 ; NOP ; LDW *A4,A4 ;
+                NOP ; ret6: B B13 ; NOP 5: the load lands in the callee's cycles
+  1180 nolink   MV A4,A1 || MV B3,B13 ; B leaf ; [A1] MVKL ret7,B3 ; [A1] MVKH ret7,B3 ;
+                NOP 3 ; ret7: B B13 ; NOP 5: the link is written under a predicate the
+                path does not know, so B3 is no exact link
+  11c0 tcall    MVK 4,A4 ; B leaf ; NOP 5: B3 still holds the entry link, a tail call
+"""
+
+from pathlib import Path
+import struct
+import sys
+
+WORDS = {
+    0x1000: 0x000C0362, 0x1004: 0x02108078, 0x1008: 0x00006000, 0x1040: 0x068C06A2,
+    0x1044: 0x020002A8, 0x1048: 0x0FFFF810, 0x104C: 0x01882C2A, 0x1050: 0x0180006A,
+    0x1054: 0x00004000, 0x1058: 0x02102058, 0x105C: 0x00340362, 0x1060: 0x00008000,
+    0x1080: 0x068C06A2, 0x1084: 0x020004A8, 0x1088: 0x00100362, 0x108C: 0x01848162,
+    0x1090: 0x02102058, 0x1094: 0x00340362, 0x1098: 0x00008000, 0x10C0: 0x068C06A2,
+    0x10C4: 0x01886E28, 0x10C8: 0x01800068, 0x10CC: 0x020001A8, 0x10D0: 0x0FFFE810,
+    0x10D4: 0x018C16A2, 0x10D8: 0x00006000, 0x10DC: 0x02102058, 0x10E0: 0x00340362,
+    0x10E4: 0x00008000, 0x1100: 0x00900FD9, 0x1104: 0x068C06A2, 0x1108: 0x9FFFE011,
+    0x110C: 0x91888E2A, 0x1110: 0x9180006B, 0x1114: 0x920003A8, 0x1118: 0x00006000,
+    0x111C: 0x02104058, 0x1120: 0x00340362, 0x1124: 0x00008000, 0x1140: 0x068C06A2,
+    0x1144: 0x0FFFD810, 0x1148: 0x0188AE2A, 0x114C: 0x0180006A, 0x1154: 0x02100264,
+    0x115C: 0x00340362, 0x1160: 0x00008000, 0x1180: 0x00900FD9, 0x1184: 0x068C06A2,
+    0x1188: 0x0FFFD010, 0x118C: 0x8188CC2A, 0x1190: 0x8180006A, 0x1194: 0x00004000,
+    0x1198: 0x00340362, 0x119C: 0x00008000, 0x11C0: 0x02000228, 0x11C4: 0x0FFFC810,
+    0x11C8: 0x00008000,
+}
+
+
+def main():
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "be"):
+        raise SystemExit(__doc__)
+    endian = ">" if len(sys.argv) == 3 else "<"
+    image = bytearray(0x1E0)
+    for address, word in WORDS.items():
+        struct.pack_into(endian + "I", image, address - 0x1000, word)
+    Path(sys.argv[1]).write_bytes(image)
+
+
+if __name__ == "__main__":
+    main()

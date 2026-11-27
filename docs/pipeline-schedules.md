@@ -39,6 +39,7 @@ The phase contracts currently implemented are:
 | Stores | E1 address, data and base inputs | Base update E1; memory write E3 |
 | B / BNOP | E1 predicate and target | Landing after five delay advances, at C+6 |
 | BDEC / BPOS | E1 predicate, signed counter and target | BDEC decrement E1 iff taken; transfer after five delay advances, at C+6 |
+| B / BNOP / CALLP landing on another function's entry; B / BNOP through a register other than B3 | E1 predicate and target | `CALL` (`CALLIND` on the E1 register value) at the landing, then the proven link with an empty pipeline ([calls out](#calls-out-of-a-function)) |
 
 Same-cycle loads read memory before stores commit. Long-latency results and flag events
 retain their issue predicate. Flag events merge into the *current* status register at
@@ -82,8 +83,8 @@ Full32 predicated register `B.S2` supports the scheduler's terminal decode
 context for both predicate polarities. The predicate and target are captured
 before delay-slot work, including parallel writes to the predicate or B3.
 The decoder's discovery form is unchanged; exact scheduling still refuses
-unresolved register targets other than B3, and `B IRP`/`B NRP`, whose target is IRP
-or NRP (SPRUFE8B pp.155, 157). `pipeline-predicated-return.py`
+unresolved register targets other than B3 and [calls out](#calls-out-of-a-function),
+and `B IRP`/`B NRP`, whose target is IRP or NRP (SPRUFE8B pp.155, 157). `pipeline-predicated-return.py`
 checks all six predicates, taken/skipped returns, same-packet predicate and
 target writes, store tails and fallthrough behavior in both endian modes
 (SPRUFE8B pp.153-154, section 4.2.6).
@@ -95,6 +96,34 @@ is committed once in E1 only when the transfer is taken. Same-packet readers and
 predicate/counter changes sample the pre-write values. Both instructions reject ADDKPC
 companions. BDEC rejects potential simultaneous E1 counter writers unless complementary
 predicates prove the writes exclusive (SPRUFE8B pp. 159-160, 170-171; section 3.7).
+
+### Calls out of a function
+
+A branch that lands on another function's entry, a `CALLP` to one, and a register branch
+that is neither a return nor a [closed call](closed-call-traces.md) are calls. At the
+landing the schedule emits `CALL` (for a register branch `CALLIND` on the register's E1
+value) and continues at the return link with an empty pipeline, as at a function entry.
+The callee is not traced. The link is the value in B3 (CALLP: its link register) when the
+branch lands, and it must be exact: a code address of this function written by
+`MVK`/`MVKL`/`MVKH`/`MVKLH`, `ADDKPC` or `CALLP`, or copied by `MV` or `ADD`/`OR` 0 from a
+register that holds one, unpredicated or under a predicate known on the path (SPRUFE8B
+3.6). A link that still provably holds this function's own return address makes a tail call:
+`CALL`, then return through it. The call analyzer's tail-call override is not a proof (it
+also marks a jump whose link is set on one path only, issue #151). A register
+branch is a call only when its link is its own return point (the packet sequential issue
+reaches next), which no return or switch sets up, and the branch has no jump-table
+targets; `B B3` keeps issue #39's rule. After the call A10-A15 and B10-B15 keep their
+values and links (TI EABI); predicate facts are unknown.
+
+The one assumption is TI's calling convention: nothing in flight crosses the call and the
+callee returns through the link. The caller's side is checked: a landing with any effect
+still in flight, another branch pending, a loop buffer active or a branch issuing in the
+landing packet is refused, as is a call without an exact link. Refusals name the reason
+after "flow enters another function" or "unresolved register branch".
+`opaque-calls.py IMAGE [be]` and `C6000OpaqueCallsTest.java` check `cl6x` words in both
+endian modes: a direct call with an argument, a register call, a link copied from A3 and a
+link written under the call's own predicate and a tail call must decompile to the call, while a load in
+flight at the landing and a link under an unknown predicate are refused.
 
 ## DP source ports and software loops
 
@@ -351,8 +380,8 @@ for shared-entry rules, stale-source refusals and regression commands.
 
 Unsupported timing contracts fail closed. These include changing repeated DP source
 reads, nested/predicated loop reloads (SPKERNELR/SPMASKR), loop interrupt entry/restart
-in this compiler, unplanned or nested calls, unproved register transfers and return
-links, special control-register side effects, and unproved dynamic control-flow scopes. No
+in this compiler, calls without an exact link or with effects in flight, calls
+inside a traced `CALLP`, unproved register transfers and return links, special control-register side effects, and unproved dynamic control-flow scopes. No
 whole-ISA pipeline-completeness claim is made. Raw instruction decode remains available
 for unsupported functions. Other function ownership and defined data are never absorbed
 into a schedule. Schedules beyond 4096 states or one million p-code operations are

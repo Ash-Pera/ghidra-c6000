@@ -90,6 +90,7 @@ CORE = [
     case("pipeline-sat", "PipelineSat", "C6000_PIPELINE_SAT_OK", "json"),
     ("nested-window-schedule", [], [("NestedWindowSchedule", [], "C6000_NESTED_WINDOW_SCHEDULE_OK"),
                                     ("WindowNeighbour", [], "C6000_WINDOW_NEIGHBOUR_OK")], True),
+    case("opaque-calls", "OpaqueCalls", "C6000_OPAQUE_CALLS_OK", None, [], analysis=True),
     case("pipeline-andn", "PipelineAndn", "C6000_PIPELINE_ANDN_OK", "json"),
     case("pipeline-pack", "PipelinePack", "C6000_PIPELINE_PACK_OK", "json"),
     case("pipeline-scalar-ops", "PipelineScalarOps", "C6000_PIPELINE_SCALAR_OPS_OK", "json"),
@@ -322,6 +323,8 @@ def main():
                     command += ["-preScript", "C6000DelayWindowFormsTest.java", "prepare"]
                 elif fixture == "nested-window-schedule":
                     command += ["-preScript", "C6000NestedWindowScheduleTest.java", "prepare"]
+                elif fixture == "opaque-calls":
+                    command += ["-preScript", "C6000OpaqueCallsTest.java", "prepare"]
                 elif fixture == "constant-branch-target":
                     command += ["-preScript", "C6000ConstantBranchTargetTest.java", "prepare", directory / "cases.tsv"]
                 elif fixture == "idle-call":

@@ -67,6 +67,17 @@
 
 ### Added
 
+* Exact schedules call out. A branch that lands on another function's entry, a `CALLP` to
+  one, and a register branch that sets B3 to its own return point were refused ("flow
+  enters another function", "unresolved register branch"). They now emit `CALL` (or
+  `CALLIND` on the register's value as the branch issued) and continue at the return link
+  with an empty pipeline. The link must be exact: a code address of the function written
+  by `MVK`/`MVKH`/`ADDKPC`/`CALLP`, or copied from a register holding one, unpredicated or
+  under a predicate known on the path; one still holding the function's own return address
+  makes a tail call. The assumption is TI's calling convention, that nothing in flight
+  crosses the call and the callee returns through the link; a landing with an effect in
+  flight is refused. `opaque-calls` checks both endian modes.
+
 * A jump into another function that is reached with a link of its own function in B3 on one
   path and something else on another is warned (`C6000 Split Link`, issue #151): the callee
   returns to that address on the first path and to the caller on the other, and the jump is

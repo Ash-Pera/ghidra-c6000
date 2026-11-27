@@ -58,7 +58,7 @@ def main():
     put(0x2000, alias | 1, mvk(7, 4), b3, 0x8000)
     # Prefix provides a known incoming E1 hazard; scheduled entry is 0x1f04.
     put(0x1f00, mvk(5, 4), (6 << 23) | (4 << 18) | 0x105a, b3, 0x8000)
-    put(0x2100, 0x10 | (0x100 // 4 << 7), 0x8000)
+    put(0x2100, 0x10 | (0x104 // 4 << 7), 0x8000)  # into foreign_owner's body; its entry is a call
     put(0x2200, b3, 0x8000)
     put(0x2300, b3, 0x8000)
     put(0x2400, b3, 0x6000, mpy)  # E4 write would escape the return boundary.

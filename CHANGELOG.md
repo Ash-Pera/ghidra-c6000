@@ -76,7 +76,9 @@
   under a predicate known on the path; one still holding the function's own return address
   makes a tail call. The assumption is TI's calling convention, that nothing in flight
   crosses the call and the callee returns through the link; a landing with an effect in
-  flight is refused. `opaque-calls` checks both endian modes.
+  flight is refused. A pointer known at the branch to be a function's entry is a direct
+  `CALL`; a second call site through an unknown pointer is refused, since the decompiler
+  would print both `CALLIND`s with one callee. `opaque-calls` checks both endian modes.
 
 * A jump into another function that is reached with a link of its own function in B3 on one
   path and something else on another is warned (`C6000 Split Link`, issue #151): the callee

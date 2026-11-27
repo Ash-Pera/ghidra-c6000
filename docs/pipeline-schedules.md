@@ -112,7 +112,10 @@ register that holds one, unpredicated or under a predicate known on the path (SP
 also marks a jump whose link is set on one path only, issue #151). A register
 branch is a call only when its link is its own return point (the packet sequential issue
 reaches next), which no return or switch sets up, and the branch has no jump-table
-targets; `B B3` keeps issue #39's rule. After the call A10-A15 and B10-B15 keep their
+targets; `B B3` keeps issue #39's rule. A pointer known exactly at E1 to be a function's
+entry (`MVKL`/`MVKH`) is a direct `CALL`. At most one call site may go through an unknown
+pointer: the decompiler keys a resolved indirect call by instruction address, which all of
+a schedule's ops share, so two `CALLIND`s would be printed with one callee. After the call A10-A15 and B10-B15 keep their
 values and links (TI EABI); predicate facts are unknown.
 
 The one assumption is TI's calling convention: nothing in flight crosses the call and the
@@ -122,8 +125,10 @@ landing packet is refused, as is a call without an exact link. Refusals name the
 after "flow enters another function" or "unresolved register branch".
 `opaque-calls.py IMAGE [be]` and `C6000OpaqueCallsTest.java` check `cl6x` words in both
 endian modes: a direct call with an argument, a register call, a link copied from A3 and a
-link written under the call's own predicate and a tail call must decompile to the call, while a load in
-flight at the landing and a link under an unknown predicate are refused.
+link written under the call's own predicate, a tail call and two calls through known
+pointers must decompile to the calls, while a load in
+flight at the landing, a link under an unknown predicate and a second call through an
+unknown pointer are refused.
 
 ## DP source ports and software loops
 

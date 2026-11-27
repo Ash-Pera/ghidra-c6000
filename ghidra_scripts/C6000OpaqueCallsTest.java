@@ -17,8 +17,8 @@ import java.util.List;
 import java.util.Set;
 
 public class C6000OpaqueCallsTest extends GhidraScript {
-	private static final long[] ENTRIES = { 0x1000L, 0x1040L, 0x1080L, 0x10c0L, 0x1100L, 0x1140L, 0x1180L, 0x11c0L };
-	private static final String[] NAMES = { "leaf", "dcall", "rcall", "copylink", "predlink", "loadcall", "nolink", "tcall" };
+	private static final long[] ENTRIES = { 0x1000L, 0x1040L, 0x1080L, 0x10c0L, 0x1100L, 0x1140L, 0x1180L, 0x11c0L, 0x1200L, 0x1240L };
+	private static final String[] NAMES = { "leaf", "dcall", "rcall", "copylink", "predlink", "loadcall", "nolink", "tcall", "rtwo", "rdyn" };
 	private int checks;
 	private final List<String> failed = new java.util.ArrayList<>();
 
@@ -47,6 +47,10 @@ public class C6000OpaqueCallsTest extends GhidraScript {
 		check("tcall", () -> expect("tcall", "leaf(4)"));
 		// The pointer's call is a CALLIND on B4 as read when the branch issued.
 		check("rcall", () -> expect("rcall", "(*param_2)(9)"));
+		// Pointers known at E1 are direct calls: the decompiler keys a resolved CALLIND by
+		// instruction address, which all of a schedule's ops share, so two would get one callee.
+		check("rtwo", () -> expect("rtwo", "leaf(9)", "dcall()"));
+		check("rdyn", () -> refuses("rdyn", "a second call through an unknown pointer"));
 		// Known-bad: a load still in flight would land in the callee's cycles.
 		check("loadcall", () -> refuses("loadcall", "effects in flight at the call"));
 		// Known-bad: B3 holds a return point of this function only when A1 is nonzero. The call
@@ -79,13 +83,13 @@ public class C6000OpaqueCallsTest extends GhidraScript {
 		throw new AssertionError(name);
 	}
 
-	private void expect(String name, String call) throws Exception {
+	private void expect(String name, String... calls) throws Exception {
 		Function f = function(name);
 		var review = review(f);
 		C6000PipelineContracts.record(currentProgram, f, review, monitor);
 		C6000PipelineContracts.activate(currentProgram, f, monitor);
 		String c = decompile(f);
-		if (!c.contains(call)) throw new AssertionError(name + " must show " + call + ":\n" + c);
+		for (String call : calls) if (!c.contains(call)) throw new AssertionError(name + " must show " + call + ":\n" + c);
 		if (c.contains("while( true )") || c.contains("while (true)")) throw new AssertionError(name + " has a spurious loop:\n" + c);
 		println("C6000_OPAQUE_CALL " + name + "\n" + c);
 		checks++;

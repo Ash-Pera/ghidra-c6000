@@ -419,7 +419,7 @@ public final class C6000PipelineCompiler {
     private record LoopCell(List<Insn> source,List<Insn> buffered,int mask,long nextPc) {}
     private record LoopPlan(long start,String kind,int ii,int fetchDelay,int cap,List<LoopCell> cells,long postPc) {}
     private static final long NO_CALL=-1,ENTRY_LINK=-2;
-    // constants: GPRs holding an exact value that is, or may become (MVKL before MVKH), a code address of this function
+    // constants: GPRs holding an exact value that is, or may become (MVKL before MVKH), a code address of this function or a function entry
     private record ReturnFlow(long activeCall,Map<Long,Long> links,Map<Long,Long> constants) {}
     private record State(long pc,int idle,List<Flight> flights,List<Branch> branches,List<Hazard> hazards,LoopFrame loop,PredicateFacts facts,ReturnFlow returns){
     }
@@ -1333,7 +1333,10 @@ public final class C6000PipelineCompiler {
         if(register!=null&&!returns&&!call&&!pointer)throw fail("unresolved register branch "+instruction);
         // SPRUFE8B B IRP p.155, B NRP p.157: the target is IRP or NRP, neither a register operand nor a displacement.
         if(plan==null&&!returns&&!pointer&&instruction.getAddress(0)==null)throw fail("unresolved branch target "+instruction);
-        long target=plan!=null?plan.callee().start():returns||pointer?0:instruction.getAddress(0).getOffset();
+        // a pointer known exactly at E1 to be a function's entry is a direct call
+        Long known=pointer?source.returns().constants().get(register.getAddress().getOffset()):null;
+        if(known!=null&&program.getFunctionManager().getFunctionAt(entry.getNewAddress(known))==null)known=null;
+        long target=plan!=null?plan.callee().start():returns||pointer?known!=null?known:0:instruction.getAddress(0).getOffset();
         if(call)b.op(PcodeOp.COPY,slot("call_target",at,1,0,4),register==null?c(target,4):captured.get(at).get(register.getAddress().getOffset()));
         if(callerTail!=null&&!returns){if(!callerTail.callee().contains(target))throw fail("caller-tail callee branch leaves declared scope");validateCallerTailTarget(target);}
         if(returns||pointer)b.op(PcodeOp.COPY,slot("target",at,1,0,4),captured.get(at).get(register.getAddress().getOffset()));
@@ -1396,12 +1399,16 @@ public final class C6000PipelineCompiler {
         // not the call analyzer's tail-call override: it also marks a jump whose link is set on one path only (issue #151)
         boolean tail=continuation==null&&Objects.equals(flow.links().get(link),ENTRY_LINK);
         if(continuation==null&&!tail)throw fail(what+"no exact return link in "+linkRegister.getName());
-        Varnode callee=landing.pointer()?slot("target",landing.pc(),landing.age(),0,4):new Varnode(entry.getNewAddress(landing.target()),4);
+        boolean indirect=landing.pointer()&&landing.target()==0;
+        // the decompiler keys a resolved indirect call by instruction address, which all of a schedule's ops share
+        if(indirect&&!indirectCalls.isEmpty()&&!indirectCalls.contains(landing.pc()))throw fail(what+"a second call through an unknown pointer");
+        if(indirect)indirectCalls.add(landing.pc());
+        Varnode callee=indirect?slot("target",landing.pc(),landing.age(),0,4):new Varnode(entry.getNewAddress(landing.target()),4);
         if(tail){
             b.op(PcodeOp.COPY,new Varnode(program.getRegister("C6000_PIPE_RET").getAddress(),4),arch(link,4));
             b.op(PcodeOp.CALL,null,callee);b.jump(PcodeOp.BRANCH,"exit",null);return;
         }
-        b.op(landing.pointer()?PcodeOp.CALLIND:PcodeOp.CALL,null,callee);
+        b.op(indirect?PcodeOp.CALLIND:PcodeOp.CALL,null,callee);
         // TI EABI: A10-A15 and B10-B15 survive the call; the link holds the continuation again
         var links=new HashMap<Long,Long>();var constants=new HashMap<Long,Long>();
         for(var e:flow.links().entrySet())if(calleeSaved(e.getKey()))links.put(e.getKey(),e.getValue());
@@ -1409,6 +1416,8 @@ public final class C6000PipelineCompiler {
         constants.put(link,continuation);
         b.jump(PcodeOp.BRANCH,"node"+state(new State(continuation,0,List.of(),List.of(),List.of(),null,PredicateFacts.unknown().canonical(),new ReturnFlow(NO_CALL,Map.copyOf(links),Map.copyOf(constants)))),null);
     }
+    private final Set<Long> indirectCalls=new HashSet<>();
+    private Set<Long> entryHalves;
     private boolean calleeSaved(long offset){
         for(String bank:List.of("A","B"))for(int k=10;k<16;k++)if(program.getRegister(bank+k).getAddress().getOffset()==offset)return true;
         return false;
@@ -1417,11 +1426,12 @@ public final class C6000PipelineCompiler {
         for(String bank:List.of("A","B"))for(int k=0;k<32;k++)if(program.getRegister(bank+k).getAddress().getOffset()==offset)return true;
         return false;
     }
-    /** A value that is a code address of this function, or whose low half could become one after an MVKH. */
+    /** A code address of this function or a function entry, or a low half that could become one after an MVKH. */
     private boolean linkCandidate(long value){
         long low=function.getBody().getMinAddress().getOffset(),high=function.getBody().getMaxAddress().getOffset();
         for(long page:new long[]{low&~0xffffL,high&~0xffffL}){long v=page|value&0xffffL;if(v>=low&&v<=high)return true;}
-        return false;
+        if(entryHalves==null){entryHalves=new HashSet<>();for(var f:program.getFunctionManager().getFunctions(true))entryHalves.add(f.getEntryPoint().getOffset()&0xffffL);}
+        return entryHalves.contains(value&0xffffL);
     }
     /** The exact value an E1 write leaves: a constant (MVK/MVKL/MVKH/MVKLH, ADDKPC, CALLP's link) or a copy (MV, ADD/OR 0). */
     private Long exactWrite(Insn instruction,Dest d,Map<Long,Long> before){

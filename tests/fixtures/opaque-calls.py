@@ -3,7 +3,7 @@
 """Build exact-schedule calls out of a function. Usage: IMAGE [be].
 
 Load at 0x1000 with auto-analysis; C6000OpaqueCallsTest.java prepare declares
-the fourteen functions, as ELF symbols would. Words are TI cl6x 8.3.15 output
+the fifteen functions, as ELF symbols would. Words are TI cl6x 8.3.15 output
 (-mv6740 --no_compress), listed by dis6x (SPRUFE8B 4.2.6, B, MVK/MVKH, ADDKPC):
 
   1000 leaf     B B3 ; ADD A4,A4,A4 ; NOP 4: returns 2x
@@ -35,6 +35,8 @@ the fourteen functions, as ELF symbols would. Words are TI cl6x 8.3.15 output
                 MVKH r52,B3 ; NOP 3 ; r52: B B13 ; NOP 5
   1340 mparg    as twoarg, but B4 is an MPY result landing at E2: r61: B pair ;
                 MVKL r62,B3 ; MVKH r62,B3 ; MVK 7,B5 ; MPY B5,B5,B4 ; NOP 1 ; r62: B B13 ; NOP 5
+  1380 predarg  as twoarg, but B4 is written under a predicate the path knows: r71: B pair ||
+                MVK 1,B0 ; MVKL r72,B3 ; MVKH r72,B3 ; [B0] MVK 7,B4 ; NOP 2 ; r72: B B13 ; NOP 5
 """
 
 from pathlib import Path
@@ -73,6 +75,10 @@ WORDS = {
     0x134C: 0x0189AC2A, 0x1350: 0x0180006A, 0x1354: 0x00004000, 0x1358: 0x0FFFF010,
     0x135C: 0x0189B82A, 0x1360: 0x0180006A, 0x1364: 0x028003AA, 0x1368: 0x0214AC82,
     0x1370: 0x00340362, 0x1374: 0x00008000,
+    0x1380: 0x068C06A2, 0x1384: 0x020002A8, 0x1388: 0x0FFF9010, 0x138C: 0x0189CC2A,
+    0x1390: 0x0180006A, 0x1394: 0x00004000, 0x1398: 0x0FFFE811, 0x139C: 0x0004A35A,
+    0x13A0: 0x0189D82A, 0x13A4: 0x0180006A, 0x13A8: 0x220003AA, 0x13AC: 0x00002000,
+    0x13B0: 0x00340362, 0x13B4: 0x00008000,
 }
 
 
@@ -80,7 +86,7 @@ def main():
     if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "be"):
         raise SystemExit(__doc__)
     endian = ">" if len(sys.argv) == 3 else "<"
-    image = bytearray(0x380)
+    image = bytearray(0x3c0)
     for address, word in WORDS.items():
         struct.pack_into(endian + "I", image, address - 0x1000, word)
     Path(sys.argv[1]).write_bytes(image)

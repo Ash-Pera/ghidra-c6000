@@ -17,8 +17,8 @@ import java.util.List;
 import java.util.Set;
 
 public class C6000OpaqueCallsTest extends GhidraScript {
-	private static final long[] ENTRIES = { 0x1000L, 0x1040L, 0x1080L, 0x10c0L, 0x1100L, 0x1140L, 0x1180L, 0x11c0L, 0x1200L, 0x1240L, 0x1280L, 0x12c0L, 0x1300L, 0x1340L };
-	private static final String[] NAMES = { "leaf", "dcall", "rcall", "copylink", "predlink", "loadcall", "nolink", "tcall", "rtwo", "rdyn", "twoarg", "pair", "ldarg", "mparg" };
+	private static final long[] ENTRIES = { 0x1000L, 0x1040L, 0x1080L, 0x10c0L, 0x1100L, 0x1140L, 0x1180L, 0x11c0L, 0x1200L, 0x1240L, 0x1280L, 0x12c0L, 0x1300L, 0x1340L, 0x1380L };
+	private static final String[] NAMES = { "leaf", "dcall", "rcall", "copylink", "predlink", "loadcall", "nolink", "tcall", "rtwo", "rdyn", "twoarg", "pair", "ldarg", "mparg", "predarg" };
 	private int checks;
 	private final List<String> failed = new java.util.ArrayList<>();
 
@@ -57,6 +57,8 @@ public class C6000OpaqueCallsTest extends GhidraScript {
 		check("twoarg", () -> expect("twoarg", "iVar1 = leaf(5);", "pair(iVar1,7);"));
 		check("ldarg", () -> expect("ldarg", "iVar1 = leaf(5);", "pair(iVar1,in_stack_00000000);"));
 		check("mparg", () -> expect("mparg", "iVar1 = leaf(5);", "pair(iVar1,0x31);"));
+		// [B0] MVK 7,B4 after MVK 1,B0: a predicate the path knows is true is no guard either.
+		check("predarg", () -> expect("predarg", "iVar1 = leaf(5);", "pair(iVar1,7);"));
 		// Known-bad: a load still in flight would land in the callee's cycles.
 		check("loadcall", () -> refuses("loadcall", "effects in flight at the call"));
 		// Known-bad: B3 holds a return point of this function only when A1 is nonzero. The call

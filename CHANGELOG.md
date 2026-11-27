@@ -10,7 +10,9 @@
   return recovery saw the value from before an earlier call or path merge into the write,
   so call arguments, return values and the A5 half of 64-bit returns were dropped
   (`pair(iVar1,7)` printed `pair()`). Functions without calls change too. A write under a
-  predicate keeps its guards, so an argument written under one can still be dropped.
+  predicate the path knows (set by `MVK`, `ZERO` or a copy, or decided by a branch) loses its
+  guards too, and one known false is not emitted; a write under an unknown predicate keeps
+  them, so an argument written under one can still be dropped.
   Recorded reviews pin the generated p-code, so each enabled schedule is refused as stale
   until it is reviewed and enabled again.
 * The analysis languages lift `LDNW`, `LDNDW`, `STNW` and `STNDW` as one 4- or 8-byte

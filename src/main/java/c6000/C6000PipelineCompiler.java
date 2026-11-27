@@ -729,7 +729,7 @@ public final class C6000PipelineCompiler {
             regs.add(pred.getAddress().getOffset());
         }
         int guard=-1;
-        if(pred!=null&&ready>1){
+        if(pred!=null){
             // Recognize the dominating instruction predicate guard, not an arithmetic branch.
             for(int n=0;n<raw.length;n++){
                 var op=raw[n];
@@ -741,7 +741,7 @@ public final class C6000PipelineCompiler {
                     break;
                 }
             }
-            if(guard<0)throw fail("cannot prove delayed predicate guard at "+at);
+            if(guard<0&&ready>1)throw fail("cannot prove delayed predicate guard at "+at);
         }
         var desc=new Insn(ins,name,raw,List.copyOf(regs),List.copyOf(destinations.values()),latency,ready,List.copyOf(reads),guard,span,load,store,pred,inverted);
         instructions.put(pc,desc);
@@ -803,7 +803,8 @@ public final class C6000PipelineCompiler {
         return d.offset()<r.getAddress().getOffset()+r.getMinimumByteSize()&&d.offset()+d.size()>r.getAddress().getOffset();
     }
 
-    private Eval evaluate(Insn i,Integer age,boolean actualMemory,Map<Long,Varnode> late)throws Exception{
+    /** truth: the predicate's value as the path knows it (1, 0, or -1 unknown); a known guard is not emitted. */
+    private Eval evaluate(Insn i,Integer age,boolean actualMemory,Map<Long,Varnode> late,int truth)throws Exception{
         long pc=i.instruction().getAddress().getOffset(),img=image();
         for(long off:i.regs())b.op(PcodeOp.COPY,im(img,off,4),late.containsKey(off)?late.get(off):age==null?arch(off,4):slot("input",pc,age,off,4));
         Varnode predicate=age==null?temp(1):slot("predicate",pc,age,0,1);
@@ -871,7 +872,10 @@ public final class C6000PipelineCompiler {
             var op=raw[n];
             int opcode=op.getOpcode();
             if(n==i.guard()){
-                b.jump(PcodeOp.CBRANCH,prefix+raw.length,not(predicate));continue;
+                if(truth==1)continue;
+                if(truth==0)b.jump(PcodeOp.BRANCH,prefix+raw.length,null);
+                else b.jump(PcodeOp.CBRANCH,prefix+raw.length,not(predicate));
+                continue;
             }
             if(opcode==PcodeOp.LOAD&&!actualMemory){
                 b.op(PcodeOp.COPY,mapper.apply(op.getOutput()),c(0,op.getOutput().getSize()));
@@ -927,12 +931,14 @@ public final class C6000PipelineCompiler {
     private Varnode outputSlot(long pc,int age,Dest destination){return slot(destination.sourceWrite()<0?"output":"output#"+destination.sourceWrite(),pc,age,destination.offset(),destination.size());}
     private Varnode writtenSlot(long pc,int age,Dest destination){return slot("written#"+destination.sourceWrite(),pc,age,0,1);}
 
-    private void commit(Insn i,Eval eval,int phase)throws Exception{
+    private void commit(Insn i,Eval eval,int phase,int truth)throws Exception{
+        boolean bdec=i.name().equals("BDEC");
+        if(truth==0&&!bdec)return; // its predicate is known false on this path: it writes nothing (SPRUFE8B 3.6)
         String end="commit"+b.labelCounter++;
         // BDEC writes only when its raw counter test actually takes the branch. A guard that is
         // always true is not emitted: until the decompiler drops its dead edge, parameter recovery
         // would see the old value merge into the write and trim real call arguments.
-        boolean always=!i.name().equals("BDEC")&&i.predicate()==null;
+        boolean always=!bdec&&(i.predicate()==null||truth==1);
         if(!always)b.jump(PcodeOp.CBRANCH,end,not(writesWhen(i,eval)));
         for(var d:i.outputs())if(d.phase()==phase){
             String skip="raw_write_"+b.labelCounter++;
@@ -1141,7 +1147,7 @@ public final class C6000PipelineCompiler {
                 }
                 captured.put(pc,input);
                 Eval e;
-                if(i.ready()==1)e=evaluate(i,null,false,Map.of());
+                if(i.ready()==1)e=evaluate(i,null,false,Map.of(),predicateTruth(i,s.facts()));
                 else{var pred=temp(1);if(i.predicate()==null)b.op(PcodeOp.COPY,pred,c(1,1));else b.op(i.inverted()?PcodeOp.INT_EQUAL:PcodeOp.INT_NOTEQUAL,pred,arch(i.predicate().getAddress().getOffset(),4),c(0,4));e=new Eval(0,pred,Map.of(),null);}
                 issued.put(pc,e);
                 span=Math.max(span,i.span());
@@ -1178,17 +1184,17 @@ public final class C6000PipelineCompiler {
             Map<Flight,Eval> mature=new LinkedHashMap<>();
             for(var f:s.flights()){
                 var i=decode(f.pc());if(i.load()&&f.age()==2||!i.load()&&!i.store()&&i.ready()>1&&f.age()==i.ready()-1)
-                    mature.put(f,evaluate(i,f.age(),true,lateInputs.get(f)));
+                    mature.put(f,evaluate(i,f.age(),true,lateInputs.get(f),f.predicateTruth()));
             }
-            for(var f:s.flights())if(f.age()==2&&decode(f.pc()).store())mature.put(f,evaluate(decode(f.pc()),f.age(),true,lateInputs.get(f)));
+            for(var f:s.flights())if(f.age()==2&&decode(f.pc()).store())mature.put(f,evaluate(decode(f.pc()),f.age(),true,lateInputs.get(f),f.predicateTruth()));
             for(var f:s.flights()){
                 var i=decode(f.pc());int phase=f.age()+1;
                 if(i.outputs().stream().noneMatch(d->d.phase()==phase))continue;
                 var e=mature.get(f);
                 if(e==null){Map<Long,Varnode> flags=new LinkedHashMap<>();Map<Integer,Varnode> writes=new LinkedHashMap<>(),written=new LinkedHashMap<>();long img=image();for(var d:i.outputs())if(d.phase()==phase){var value=outputSlot(f.pc(),f.age(),d);if(d.flags())flags.put(d.offset(),value);else if(d.sourceWrite()>=0){writes.put(d.sourceWrite(),value);written.put(d.sourceWrite(),writtenSlot(f.pc(),f.age(),d));}else b.op(PcodeOp.COPY,im(img,d.valueOffset(),d.size()),value);}e=new Eval(img,slot("predicate",f.pc(),f.age(),0,1),flags,null,Map.copyOf(writes),Map.copyOf(written));}
-                commit(i,e,phase);
+                commit(i,e,phase,f.predicateTruth());
             }
-            for(var i:pack)if(i.outputs().stream().anyMatch(d->d.phase()==1))commit(i,issued.get(i.instruction().getAddress().getOffset()),1);
+            for(var i:pack)if(i.outputs().stream().anyMatch(d->d.phase()==1))commit(i,issued.get(i.instruction().getAddress().getOffset()),1,predicateTruth(i,s.facts()));
             List<Flight> nextFlights=new ArrayList<>();
             List<Runnable> moves=new ArrayList<>();
             for(var f:s.flights()){

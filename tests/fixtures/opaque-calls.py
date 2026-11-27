@@ -3,7 +3,7 @@
 """Build exact-schedule calls out of a function. Usage: IMAGE [be].
 
 Load at 0x1000 with auto-analysis; C6000OpaqueCallsTest.java prepare declares
-the ten functions, as ELF symbols would. Words are TI cl6x 8.3.15 output
+the twelve functions, as ELF symbols would. Words are TI cl6x 8.3.15 output
 (-mv6740 --no_compress), listed by dis6x (SPRUFE8B 4.2.6, B, MVK/MVKH, ADDKPC):
 
   1000 leaf     B B3 ; ADD A4,A4,A4 ; NOP 4: returns 2x
@@ -27,6 +27,10 @@ the ten functions, as ELF symbols would. Words are TI cl6x 8.3.15 output
                 ADDKPC r22,B3,4 ; r22: B B13 ; NOP 5: two calls through known pointers
   1240 rdyn     MV B3,B13 ; MV B4,B10 ; B B4 ; ADDKPC r31,B3,4 ; r31: B B10 ;
                 ADDKPC r32,B3,4 ; r32: B B13 ; NOP 5: two calls through an unknown pointer
+  1280 twoarg   MV B3,B13 ; MVK 5,A4 ; B leaf ; MVKL r41,B3 ; MVKH r41,B3 ; NOP 3 ;
+                r41: B pair ; MVKL r42,B3 ; MVKH r42,B3 ; MVK 7,B4 ; NOP 2 ; r42: B B13 ;
+                NOP 5: the second call's B4 is written after the first call returns
+  12c0 pair     B B3 ; ADD A4,B4,A4 ; NOP 4: two arguments, no declared prototype
 """
 
 from pathlib import Path
@@ -53,7 +57,11 @@ WORDS = {
     0x121C: 0x0280006A, 0x1220: 0x00140362, 0x1224: 0x01828162, 0x1228: 0x00340362,
     0x122C: 0x00008000, 0x1240: 0x068C06A2, 0x1244: 0x051006A2, 0x1248: 0x00100362,
     0x124C: 0x01848162, 0x1250: 0x00280362, 0x1254: 0x01868162, 0x1258: 0x00340362,
-    0x125C: 0x00008000,
+    0x125C: 0x00008000, 0x1280: 0x068C06A2, 0x1284: 0x020002A8, 0x1288: 0x0FFFB010,
+    0x128C: 0x01894C2A, 0x1290: 0x0180006A, 0x1294: 0x00004000, 0x1298: 0x00000810,
+    0x129C: 0x0189562A, 0x12A0: 0x0180006A, 0x12A4: 0x020003AA, 0x12A8: 0x00002000,
+    0x12AC: 0x00340362, 0x12B0: 0x00008000, 0x12C0: 0x000C0362, 0x12C4: 0x02109078,
+    0x12C8: 0x00006000,
 }
 
 
@@ -61,7 +69,7 @@ def main():
     if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "be"):
         raise SystemExit(__doc__)
     endian = ">" if len(sys.argv) == 3 else "<"
-    image = bytearray(0x260)
+    image = bytearray(0x2e0)
     for address, word in WORDS.items():
         struct.pack_into(endian + "I", image, address - 0x1000, word)
     Path(sys.argv[1]).write_bytes(image)

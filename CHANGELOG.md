@@ -79,6 +79,9 @@
   flight is refused. A pointer known at the branch to be a function's entry is a direct
   `CALL`; a second call site through an unknown pointer is refused, since the decompiler
   would print both `CALLIND`s with one callee. `opaque-calls` checks both endian modes.
+  An unpredicated write is no longer wrapped in its always-true commit guards: until the
+  decompiler removed the dead edge, parameter recovery saw the value from before an earlier
+  call merge into the write and dropped the argument (`pair(iVar1,7)` printed `pair()`).
 
 * A jump into another function that is reached with a link of its own function in B3 on one
   path and something else on another is warned (`C6000 Split Link`, issue #151): the callee

@@ -17,8 +17,8 @@ import java.util.List;
 import java.util.Set;
 
 public class C6000OpaqueCallsTest extends GhidraScript {
-	private static final long[] ENTRIES = { 0x1000L, 0x1040L, 0x1080L, 0x10c0L, 0x1100L, 0x1140L, 0x1180L, 0x11c0L, 0x1200L, 0x1240L };
-	private static final String[] NAMES = { "leaf", "dcall", "rcall", "copylink", "predlink", "loadcall", "nolink", "tcall", "rtwo", "rdyn" };
+	private static final long[] ENTRIES = { 0x1000L, 0x1040L, 0x1080L, 0x10c0L, 0x1100L, 0x1140L, 0x1180L, 0x11c0L, 0x1200L, 0x1240L, 0x1280L, 0x12c0L };
+	private static final String[] NAMES = { "leaf", "dcall", "rcall", "copylink", "predlink", "loadcall", "nolink", "tcall", "rtwo", "rdyn", "twoarg", "pair" };
 	private int checks;
 	private final List<String> failed = new java.util.ArrayList<>();
 
@@ -51,6 +51,9 @@ public class C6000OpaqueCallsTest extends GhidraScript {
 		// instruction address, which all of a schedule's ops share, so two would get one callee.
 		check("rtwo", () -> expect("rtwo", "leaf(9)", "dcall()"));
 		check("rdyn", () -> refuses("rdyn", "a second call through an unknown pointer"));
+		// An argument written after an earlier call: an always-true write guard would merge in the
+		// value from before that call, and parameter recovery would drop the argument.
+		check("twoarg", () -> expect("twoarg", "leaf(5)", ",7)"));
 		// Known-bad: a load still in flight would land in the callee's cycles.
 		check("loadcall", () -> refuses("loadcall", "effects in flight at the call"));
 		// Known-bad: B3 holds a return point of this function only when A1 is nonzero. The call

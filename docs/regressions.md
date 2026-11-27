@@ -917,7 +917,7 @@ function is refused as an alternate entry.
 ## Exact schedules that call out
 
 `opaque-calls.py IMAGE [be]` with `C6000OpaqueCallsTest.java` (with `prepare` as a
-pre-script, which declares the ten functions and `int leaf(int)`) checks `cl6x` 8.3.15
+pre-script, which declares the twelve functions and `int leaf(int)`) checks `cl6x` 8.3.15
 words. `dcall` (1040) sets B3 with `MVKL`/`MVKH` in the delay slots of `B leaf`, `copylink`
 (10c0) copies the link from A3, and `predlink` (1100) writes it under the call's own
 `[!A1]`: each must be reviewed, activated and decompiled to `leaf(5)`, `leaf(3)` and
@@ -927,7 +927,10 @@ and must show `(*param_2)(9)`; `rtwo` (1200), with two pointers set by `MVKL`/`M
 show `leaf(9)` and `dcall()`, and `rdyn` (1240), with two calls through an unknown pointer, is
 refused. `loadcall` (1140), whose `LDW` lands in the callee's cycles,
 and `nolink` (1180), whose link is written under an `[A1]` the path does not know, must be
-refused, although the call analyzer marks `nolink`'s jump a tail call. Without the change every case is refused as flow entering another function or
+refused, although the call analyzer marks `nolink`'s jump a tail call. `twoarg` (1280) calls
+`leaf(5)`, then the undeclared `pair` (12c0) with `MVK 7,B4` in that call's delay slots, and
+must show `,7)`: with every unpredicated write still behind its always-true guard it prints
+`pair()`. Without the change every case is refused as flow entering another function or
 an unresolved register branch.
 
 ## Transfers native lifting cannot place (issues #64-#66)

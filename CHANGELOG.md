@@ -13,6 +13,10 @@
 
 ### Changed
 
+* A function whose first instruction is a delayed call is no longer a thunk of the callee.
+  Created while the `B` was still a jump, Ghidra took it for one (a lone jump to a
+  function); once C6000 Delayed Calls proves the call, the function is made a real one
+  again, with its own body and signature.
 * Every exact schedule's p-code changes: an unpredicated write is no longer wrapped in its
   always-true commit guards (the predicate test, and for a load or store without an internal
   branch the raw-write test). Until the decompiler removed those dead edges, parameter and

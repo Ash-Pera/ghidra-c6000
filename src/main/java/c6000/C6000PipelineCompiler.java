@@ -443,13 +443,13 @@ public final class C6000PipelineCompiler {
         Map<Integer,Integer> names(){var names=new LinkedHashMap<Integer,Integer>();for(var value:values)names.computeIfAbsent(value.token(),k->names.size());return names;}
     }
 
-    private record Dest(long offset,int size,boolean flags,int phase,long valueOffset,long mask,int sourceWrite){
+    record Dest(long offset,int size,boolean flags,int phase,long valueOffset,long mask,int sourceWrite){
         Dest(long offset,int size,boolean flags,int phase,long valueOffset,long mask){this(offset,size,flags,phase,valueOffset,mask,-1);}
     }
 
-    private record Read(long offset,int first,int last,int phases) {}
+    record Read(long offset,int first,int last,int phases) {}
 
-    private record Insn(Instruction instruction,String name,PcodeOp[] raw,List<Long> regs,List<Dest> outputs,int latency,int ready,List<Read> reads,int guard,int span,boolean load,boolean store,Register predicate,boolean inverted){
+    record Insn(Instruction instruction,String name,PcodeOp[] raw,List<Long> regs,List<Dest> outputs,int latency,int ready,List<Read> reads,int guard,int span,boolean load,boolean store,Register predicate,boolean inverted){
     }
 
     private record Eval(long image,Varnode predicate,Map<Long,Varnode> flags,Varnode transferTaken,Map<Integer,Varnode> writes,Map<Integer,Varnode> written){
@@ -511,12 +511,12 @@ public final class C6000PipelineCompiler {
     }
 
     private static final Set<String> COUNTER_OPS=Set.of("c6000_tscl_read","c6000_tsch_read","c6000_tsc_start");
-    private boolean counterOp(PcodeOp op){
-        return COUNTER_OPS.contains(program.getLanguage().getUserDefinedOpName((int)op.getInput(0).getOffset()));
+    private static boolean counterOp(Language language,PcodeOp op){
+        return COUNTER_OPS.contains(language.getUserDefinedOpName((int)op.getInput(0).getOffset()));
     }
 
-    private boolean statusUpdate(PcodeOp op){
-        return op.getOutput()!=null&&"c6000_fp_status".equals(program.getLanguage().getUserDefinedOpName((int)op.getInput(0).getOffset()));
+    private static boolean statusUpdate(Language language,PcodeOp op){
+        return op.getOutput()!=null&&"c6000_fp_status".equals(language.getUserDefinedOpName((int)op.getInput(0).getOffset()));
     }
 
     private Varnode temp(int size){
@@ -560,7 +560,7 @@ public final class C6000PipelineCompiler {
         return new IllegalArgumentException("C6000 schedule "+entry+": "+message);
     }
 
-    private static String base(Instruction i){
+    static String base(Instruction i){
         String n=i.getMnemonicString().trim();
         int j=n.indexOf(']');
         if(n.startsWith("[")&&j>=0)n=n.substring(j+1).trim();
@@ -583,19 +583,37 @@ public final class C6000PipelineCompiler {
         if(owner!=null&&!owner.equals(function)&&!callerPc(pc)&&!strictScope())throw fail("flow enters another function at "+at);
         if(!strictScope()&&!callerPc(pc)&&(pc>function.getBody().getMaxAddress().getOffset()+254||pc<function.getBody().getMinAddress().getOffset()))throw fail("flow leaves owned code at "+at);
         int physicalLength=!strictScope()?0:closedPhysicalLength(at);
+        var ins=parse(program,at,context->{
+            if(strictScope())for(var field:C6000PacketContext.physicalDecodeFields(program,at).entrySet())context.setRegisterValue(new RegisterValue(program.getRegister(field.getKey()),BigInteger.valueOf(field.getValue())));
+            if(callerPc(pc)&&callerTail==null)for(String name:List.of("c_is16","c_rs","c_dsz","c_sat","c_br","c_prot","c_isheader","c_pfollow","c_hdrpkt"))context.setRegisterValue(new RegisterValue(program.getRegister(name),BigInteger.ZERO));
+        });
+        if(strictScope()){if(ins.getLength()!=physicalLength)throw fail("closed-call decoder width conflicts with physical fetch layout at "+at);validateClosedInstruction(ins);}
+        var desc=describe(program,ins,this::fail);
+        if(traceContract!=null||callerTail!=null){long b3=program.getRegister("B3").getAddress().getOffset();for(var destination:desc.outputs())if(destination.offset()<b3+4&&b3<destination.offset()+destination.size())throw fail("caller continuation requires unchanged entry B3");}
+        instructions.put(pc,desc);
+        return desc;
+    }
+
+    interface ContextAdjust{void apply(ProcessorContextImpl context)throws Exception;}
+
+    /** The instruction at {@code at} decoded with its program context, branches raw (no flow-delay staging). */
+    static PseudoInstruction parse(Program program,Address at,ContextAdjust adjust)throws Exception{
         var context=new ProcessorContextImpl(program.getLanguage());
         var value=program.getProgramContext().getRegisterValue(program.getLanguage().getContextBaseRegister(),at);
         if(value!=null)context.setRegisterValue(value);
-        if(strictScope())for(var field:C6000PacketContext.physicalDecodeFields(program,at).entrySet())context.setRegisterValue(new RegisterValue(program.getRegister(field.getKey()),BigInteger.valueOf(field.getValue())));
-        if(callerPc(pc)&&callerTail==null)for(String name:List.of("c_is16","c_rs","c_dsz","c_sat","c_br","c_prot","c_isheader","c_pfollow","c_hdrpkt"))context.setRegisterValue(new RegisterValue(program.getRegister(name),BigInteger.ZERO));
+        adjust.apply(context);
         context.setRegisterValue(new RegisterValue(program.getRegister("c_flow_delay"),BigInteger.ZERO));
         context.setRegisterValue(new RegisterValue(program.getRegister("c_schedule_entry"),BigInteger.ZERO));
         context.setRegisterValue(new RegisterValue(program.getRegister("c_branch_terminal"),BigInteger.ONE));
         C6000PacketStagingAnalyzer.unstage(program,context);
         var memory=new DumbMemBufferImpl(program.getMemory(),at);
         var prototype=program.getLanguage().parse(memory,context,false);
-        var ins=new PseudoInstruction(program,at,prototype,memory,context);
-        if(strictScope()){if(ins.getLength()!=physicalLength)throw fail("closed-call decoder width conflicts with physical fetch layout at "+at);validateClosedInstruction(ins);}
+        return new PseudoInstruction(program,at,prototype,memory,context);
+    }
+
+    /** Phases of one decoded instruction (SPRUFE8B 4.2): its raw p-code, write landings and multicycle reads. */
+    static Insn describe(Program program,Instruction ins,java.util.function.Function<String,IllegalArgumentException> fail)throws Exception{
+        Address at=ins.getAddress();
         String name=base(ins);
         boolean load=name.startsWith("LD"),store=name.startsWith("ST");
         int latency;
@@ -618,24 +636,24 @@ public final class C6000PipelineCompiler {
             for(int operand=0;operand<ins.getNumOperands();operand++) {
                 for(Object object:ins.getOpObjects(operand)) if(object instanceof Register register) {
                     String registerName=register.getName();
-                    if(!registerName.matches("[AB]([0-9]|[12][0-9]|3[01])")&&!ordinary.contains(registerName))                         throw fail("unimplemented control-register phase contract at "+at+": "+registerName);
+                    if(!registerName.matches("[AB]([0-9]|[12][0-9]|3[01])")&&!ordinary.contains(registerName))                         throw fail.apply("unimplemented control-register phase contract at "+at+": "+registerName);
                 }
             }
         }
         // SPRUFE8B SAT p.437, Table 2-9 (CSR.SAT), 2.9.13 (SSR): E1 read and dst write, saturation flags one cycle later.
         else if(name.equals("SAT"))latency=2;
         else if(SINGLE.contains(name)||Set.of("NOP","B","BNOP","BDEC","BPOS","CALLP","ADDKPC","SPLOOP","SPLOOPD","SPLOOPW","SPMASK","SPKERNEL").contains(name))latency=1;
-        else throw fail("unimplemented phase contract "+ins+" at "+at);
+        else throw fail.apply("unimplemented phase contract "+ins+" at "+at);
         var raw=Set.of("SPLOOP","SPLOOPD","SPLOOPW","SPMASK","SPKERNEL").contains(name)?new PcodeOp[0]:ins.getPcode(false);
         if(name.equals("CALLP")){
             long next;try{next=ins.getMaxAddress().getOffset()+1+C6000ExecutionPackets.parallelBytes(program,at);}
-            catch(ghidra.program.model.mem.MemoryAccessException invalid){throw fail("CALLP invalid execute packet: "+invalid.getMessage());}
-            if((next&31)==28&&program.getMemory().contains(entry.getNewAddress(next+3))&&(program.getMemory().getInt(entry.getNewAddress(next))>>>28)==14)next+=4;
+            catch(ghidra.program.model.mem.MemoryAccessException invalid){throw fail.apply("CALLP invalid execute packet: "+invalid.getMessage());}
+            if((next&31)==28&&program.getMemory().contains(at.getNewAddress(next+3))&&(program.getMemory().getInt(at.getNewAddress(next))>>>28)==14)next+=4;
             raw=Arrays.copyOf(raw,raw.length);int links=0;
             for(int k=0;k<raw.length;k++){var op=raw[k];var out=op.getOutput();if(out!=null&&out.isRegister()){
-                var register=program.getRegister(out.getAddress(),out.getSize());if(op.getOpcode()!=PcodeOp.COPY||register==null||!Set.of("A3","B3").contains(register.getName())||!op.getInput(0).isConstant())throw fail("unexpected raw CALLP link");
-                raw[k]=new PcodeOp(at,k,PcodeOp.COPY,new Varnode[]{c(next,4)},out);links++;
-            }}if(links!=1)throw fail("missing raw CALLP E1 link");
+                var register=program.getRegister(out.getAddress(),out.getSize());if(op.getOpcode()!=PcodeOp.COPY||register==null||!Set.of("A3","B3").contains(register.getName())||!op.getInput(0).isConstant())throw fail.apply("unexpected raw CALLP link");
+                raw[k]=new PcodeOp(at,k,PcodeOp.COPY,new Varnode[]{new Varnode(program.getAddressFactory().getConstantSpace().getAddress(next),4)},out);links++;
+            }}if(links!=1)throw fail.apply("missing raw CALLP E1 link");
         }
         TreeSet<Long> regs=new TreeSet<>();
         Map<String,Dest> destinations=new LinkedHashMap<>();
@@ -644,7 +662,7 @@ public final class C6000PipelineCompiler {
             var op=raw[rawIndex];
             // the time-stamp counter's reads and start are E1 effects like any other MVC (SPRUFE8B 2.9.14), and the
             // analysis languages' opaque status update is a flag write like the exact models' (2.10.1-2.10.3)
-            if(op.getOpcode()==PcodeOp.UNIMPLEMENTED||op.getOpcode()==PcodeOp.CALLOTHER&&!counterOp(op)&&!statusUpdate(op))throw fail("opaque semantics at "+at);
+            if(op.getOpcode()==PcodeOp.UNIMPLEMENTED||op.getOpcode()==PcodeOp.CALLOTHER&&!counterOp(program.getLanguage(),op)&&!statusUpdate(program.getLanguage(),op))throw fail.apply("opaque semantics at "+at);
             List<Varnode> nodes=new ArrayList<>(Arrays.asList(op.getInputs()));
             if(op.getOutput()!=null)nodes.add(op.getOutput());
             for(var v:nodes)if(v.isRegister()){
@@ -654,34 +672,33 @@ public final class C6000PipelineCompiler {
             var out=op.getOutput();
             if(out!=null&&out.isRegister()){
                 var reg=program.getRegister(out.getAddress(),out.getSize());
-                if(reg==null)throw fail("unknown architectural output at "+at);
+                if(reg==null)throw fail.apply("unknown architectural output at "+at);
                 boolean flags=(Set.of("FADCR","FAUCR","FMCR").contains(reg.getName())&&!name.equals("MVC")) || (Set.of("ABS","SAT").contains(name)&&Set.of("CSR","SSR").contains(reg.getName()));
                 int phase=load||store?(loadWrites.contains(rawIndex)?5:1):name.equals("SAT")&&!flags?1:latency;
                 var destination=new Dest(out.getOffset(),out.getSize(),flags,phase,out.getOffset(),-1,load||store?rawIndex:-1);
-                if(load&&phase==5&&!isLoadData(ins,destination))throw fail("load-derived non-destination write at "+at);
+                if(load&&phase==5&&!isLoadData(fail,ins,destination))throw fail.apply("load-derived non-destination write at "+at);
                 destinations.put(out.getOffset()+":"+out.getSize()+(load||store?":"+rawIndex:""),destination);
             }
         }
-        if(traceContract!=null||callerTail!=null){long b3=program.getRegister("B3").getAddress().getOffset();for(var destination:destinations.values())if(destination.offset()<b3+4&&b3<destination.offset()+destination.size())throw fail("caller continuation requires unchanged entry B3");}
         // SPRUFE8B 4.2.7--4.2.16: semantic read words and independent write phases.
         List<Read> reads=new ArrayList<>();int ready=1;
         if(Set.of("ADDDP","SUBDP","CMPEQDP","CMPLTDP","CMPGTDP","MPYSPDP").contains(name)){
             ready=2;
             if(name.equals("MPYSPDP")){
-                addRead(reads,ins.getRegister(0),false,1,2);
-                addRead(reads,ins.getRegister(1),true,2,2);
+                addRead(program,fail,reads,ins.getRegister(0),false,1,2);
+                addRead(program,fail,reads,ins.getRegister(1),true,2,2);
             }else{
                 // SPRUFE8B Table 4-16 / SPRU733A Table 4-12: ADDDP,
                 // SUBDP and DP compares sample BOTH upper words in E2.
                 // Reversed SUBDP spelling changes operand order, not phases.
-                addRead(reads,ins.getRegister(0),true,2,2);
-                addRead(reads,ins.getRegister(1),true,2,2);
+                addRead(program,fail,reads,ins.getRegister(0),true,2,2);
+                addRead(program,fail,reads,ins.getRegister(1),true,2,2);
             }
         }
         if(name.equals("MPYDP")){
             ready=4;
-            addRead(reads,ins.getRegister(0),false,1,2);addRead(reads,ins.getRegister(0),true,3,4);
-            addRead(reads,ins.getRegister(1),false,1,3);addRead(reads,ins.getRegister(1),true,2,4);
+            addRead(program,fail,reads,ins.getRegister(0),false,1,2);addRead(program,fail,reads,ins.getRegister(0),true,3,4);
+            addRead(program,fail,reads,ins.getRegister(1),false,1,3);addRead(program,fail,reads,ins.getRegister(1),true,2,4);
         }
         Map<String,Dest> phased=new LinkedHashMap<>();
         for(var d:destinations.values()){
@@ -706,13 +723,13 @@ public final class C6000PipelineCompiler {
             }
         }
         if(name.equals("DINT")||name.equals("RINT"))for(String control:List.of("CSR","TSR")){
-            long offset=program.getRegister(control).getAddress().getOffset();var d=phased.get(offset+":4");if(d==null)throw fail("missing interrupt-control output");
+            long offset=program.getRegister(control).getAddress().getOffset();var d=phased.get(offset+":4");if(d==null)throw fail.apply("missing interrupt-control output");
             phased.put(offset+":4",new Dest(offset,4,false,1,offset,control.equals("CSR")?1:3));
         }
         destinations=phased;
         if(load||store){var events=new ArrayList<>(destinations.values());for(int x=0;x<events.size();x++)for(int y=x+1;y<events.size();y++){
             var left=events.get(x);var right=events.get(y);
-            if(left.phase()==right.phase()&&left.offset()<right.offset()+right.size()&&right.offset()<left.offset()+left.size())throw fail("ambiguous raw memory writes in one phase at "+at);
+            if(left.phase()==right.phase()&&left.offset()<right.offset()+right.size()&&right.offset()<left.offset()+left.size())throw fail.apply("ambiguous raw memory writes in one phase at "+at);
         }}
         int span=1;
         if(name.equals("CALLP"))span=6;
@@ -734,49 +751,52 @@ public final class C6000PipelineCompiler {
             for(int n=0;n<raw.length;n++){
                 var op=raw[n];
                 if(op.getOutput()!=null&&op.getOutput().isRegister())break;
-                boolean otherRegister=Arrays.stream(op.getInputs()).anyMatch(v->v.isRegister()&&v.getOffset()!=predOffset(ins));
+                boolean otherRegister=Arrays.stream(op.getInputs()).anyMatch(v->v.isRegister()&&v.getOffset()!=predOffset(program,fail,ins));
                 if(otherRegister)break;
                 if(op.getOpcode()==PcodeOp.CBRANCH){
                     if(op.getInput(0).isConstant()&&n+(int)op.getInput(0).getOffset()==raw.length)guard=n;
                     break;
                 }
             }
-            if(guard<0&&ready>1)throw fail("cannot prove delayed predicate guard at "+at);
+            if(guard<0&&ready>1)throw fail.apply("cannot prove delayed predicate guard at "+at);
         }
         var desc=new Insn(ins,name,raw,List.copyOf(regs),List.copyOf(destinations.values()),latency,ready,List.copyOf(reads),guard,span,load,store,pred,inverted);
-        instructions.put(pc,desc);
         return desc;
     }
 
-    private long predOffset(Instruction instruction){
+    private static long predOffset(Program program,java.util.function.Function<String,IllegalArgumentException> fail,Instruction instruction){
         Matcher predicate=Pattern.compile("\\[!?([AB][012])\\]").matcher(instruction.getMnemonicString());
-        if(!predicate.find())throw fail("predicate disappeared");
+        if(!predicate.find())throw fail.apply("predicate disappeared");
         return program.getRegister(predicate.group(1)).getAddress().getOffset();
     }
 
-    private void addRead(List<Read> reads,Register register,boolean high,int first,int last){
-        if(register==null)throw fail("missing DP source register");
+    private static void addRead(Program program,java.util.function.Function<String,IllegalArgumentException> fail,List<Read> reads,Register register,boolean high,int first,int last){
+        if(register==null)throw fail.apply("missing DP source register");
         long offset=register.getAddress().getOffset();
-        if(high){if(register.getMinimumByteSize()!=8)throw fail("DP source is not a pair");offset+=program.getLanguage().isBigEndian()?0:4;}
+        if(high){if(register.getMinimumByteSize()!=8)throw fail.apply("DP source is not a pair");offset+=program.getLanguage().isBigEndian()?0:4;}
         else if(register.getMinimumByteSize()==8)offset+=program.getLanguage().isBigEndian()?4:0;
         int phases=((1<<last)-1)^((1<<(first-1))-1);
         if(first==1&&last==3)phases=5;if(first==2&&last==4)phases=10;
         reads.add(new Read(offset,first,last,phases));
     }
 
-    private boolean isLoadData(Instruction ins,Dest d){
+    private static boolean isLoadData(java.util.function.Function<String,IllegalArgumentException> fail,Instruction ins,Dest d){
         var r=ins.getRegister(ins.getNumOperands()-1);
-        if(r==null)throw fail("load destination missing at "+ins.getAddress());
+        if(r==null)throw fail.apply("load destination missing at "+ins.getAddress());
         return d.offset()<r.getAddress().getOffset()+r.getMinimumByteSize()&&d.offset()+d.size()>r.getAddress().getOffset();
     }
 
     private long after(Insn i)throws Exception{
-        long pc=i.instruction().getMaxAddress().getOffset()+1;
-        Address at=entry.getNewAddress(pc);
-        if((pc&31)==28&&program.getMemory().contains(at.add(3))&&(program.getMemory().getInt(at)>>>28)==0xe){
-            covered.add(at,at.add(3));
-            pc+=4;
-        }
+        long plain=i.instruction().getMaxAddress().getOffset()+1,pc=after(program,i.instruction());
+        if(pc!=plain){Address at=entry.getNewAddress(plain);covered.add(at,at.add(3));}
+        return pc;
+    }
+
+    /** The address after {@code i}, past a compact fetch packet's header word. */
+    static long after(Program program,Instruction i)throws Exception{
+        long pc=i.getMaxAddress().getOffset()+1;
+        Address at=i.getAddress().getNewAddress(pc);
+        if((pc&31)==28&&program.getMemory().contains(at.add(3))&&(program.getMemory().getInt(at)>>>28)==0xe)pc+=4;
         return pc;
     }
 

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+* `C6000 Argument Registers` (on by default) gives each function whose signature is still
+  the default the argument registers its code uses before writing them: reads in delay
+  slots and before a load lands count, a callee's count through the call, a saved and
+  restored register does not. Without it the decompiler guessed each call's arguments from
+  the caller's writes and dropped the ones the callee reads late or in its own callees.
+  Other signatures are left alone. See docs/internals.md, "Argument registers".
+
 ### Changed
 
 * Every exact schedule's p-code changes: an unpredicated write is no longer wrapped in its

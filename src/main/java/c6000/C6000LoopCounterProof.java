@@ -51,6 +51,23 @@ public final class C6000LoopCounterProof {
         return value==null?null:proof.arithmetic.toLong(value,PcodeArithmetic.Purpose.INSPECT);
     }
 
+    /** One run of raw p-code from registers known first, each {offset, size, value}: the register image it leaves
+     * (null if it does not complete) and each LOAD/STORE address in order (null where unknown). */
+    record Run(Map<Long,Byte> image,List<Long> addresses,C6000LoopCounterProof proof) {
+        Long register(long offset,int size){
+            if(image==null)return null;var value=proof.read(image,offset,size);
+            return value==null?null:proof.arithmetic.toLong(value,PcodeArithmetic.Purpose.INSPECT);
+        }
+    }
+    static Run run(Language language,PcodeOp[] code,List<long[]> known) {
+        var proof=new C6000LoopCounterProof(language);
+        for(long[] k:known)proof.write(proof.registers,k[0],(int)k[1],proof.arithmetic.fromConst(k[2],(int)k[1]));
+        proof.addresses=new ArrayList<>();
+        var image=proof.evaluate(new Operation(code,List.of(),null,false));
+        return new Run(image,proof.addresses,proof);
+    }
+    private List<Long> addresses;
+
     /** Value visible to the next packet, before any of its E1 writes. */
     public Long registerValue(long offset,int size) {
         var value=read(registers,offset,size);
@@ -116,6 +133,10 @@ public final class C6000LoopCounterProof {
             if (opcode==PcodeOp.BRANCHIND ||
                 opcode==PcodeOp.CALLIND || opcode==PcodeOp.RETURN ||
                 opcode==PcodeOp.CALLOTHER || opcode==PcodeOp.UNIMPLEMENTED) return null;
+            if (addresses!=null && (opcode==PcodeOp.LOAD || opcode==PcodeOp.STORE)) {
+                byte[] address=read(op.getInput(1),image,unique);
+                addresses.add(address==null?null:arithmetic.toLong(address,PcodeArithmetic.Purpose.INSPECT));
+            }
             var output=op.getOutput();
             if (output!=null) {
                 byte[] value=null;

@@ -2597,9 +2597,10 @@ LIFTED = {
     # issue #66: a predicated call whose link is the loop head: while (b) { b--; a = h(a); }
     "loopcall": ["loopcall_h(", "param_2 + -1"],
     # the test may be printed either way round (param_3 != 0 or param_3 == 0 with the arms swapped)
-    "landret": ["param_1 + 0xc", "if (param_3 ", "param_1 + 4"],
+    # A4 and A5 are one argument under the EABI (A5:A4), so the C splits it
+    "landret": ["+ 0xc) = uVar", "if (param_3 ", "+ 4) = uVar"],
     # Ghidra 12.1.4 prints the test as param_3 == 0 with the arms the other way round
-    "landlink": ["param_1 + 0xc", "if (param_3 ", "param_1 + 4"],
+    "landlink": ["+ 0xc) = uVar", "if (param_3 ", "+ 4) = uVar"],
     # a ? a + 7 : 107: the relifted stretch decodes past its sure landing
     "sureland": ["return 0x6b;", "return param_1 + 7;"],
     # the !a arm returns b + 1 instead of calling through the caller's link
@@ -2611,14 +2612,14 @@ LIFTED = {
     # b ? (a ? a + 0x1f0 : 0x5d8) : (a ? a + 0x187 : 0x56f): the landing in twin's delay slot is carried
     "owntail": ["param_1 + 7;", "+ 0x568;"],
     # a ? 2b + 16 : b + 103: the call returns where B3 points, not to its listed fall-through
-    "callarm": ["param_2 + 3;", "return param_2 + 100;"],
-    "callarml0": ["param_2 + 3;", "return param_2 + 100;"],
+    "callarm": ["param_2 + 3;", "return iVar1 + 100;"],
+    "callarml0": ["param_2 + 3;", "return iVar1 + 100;"],
 }
 # What the C of a case that latches nothing must hold, and must not.
 PLAIN = {"alb": ["= param_1;", "= param_3;"], "ldlat": ["param_3 + 1"], "ld54m": ["== 5"], "lnkpathc": ["lnkpathc_h(", "*param_3 = "], "kpre0": ["kpre0_h(", "+ 0x10"], "kwp0": ["kwp0_h(", "+ 0x10"], "cpyret": ["return param_1 + 1;"], "cpycall": ["return iVar1 + 7;"], "cpyfar": ["return iVar1 + 7;"], "cpyti": ["return param_2 + 1;"],
-         "swtwo": ["switch(", "0x28"], "farlink": ["farlink_h(param_1 + 0x2d)", "+ 1;"], "twocall": ["(0,*param_1)", "(0,param_1[1])"],
+         "swtwo": ["switch(", "0x28"], "farlink": ["farlink_h(param_1 + 0x2d)", "+ 1;"], "twocall": ["(0,(uint)*param_1)", "(0,(uint)param_1[1])"],
          **{name: ["(*param_3)(param_2)", "+ 9"] for name in ("mjoin", "mjoinp", "mjoinu")},
-         "mjoind": ["mjoind_h(param_2)", "+ 9"], "mjoinm": ["(*param_3)(param_2 + 1)", "+ 9"]}
+         "mjoind": ["param_2 << 3", "param_2 + 7", "mjoind_h(iVar1)", "+ 9"], "mjoinm": ["(*param_3)(param_2 + 1)", "+ 9"]}
 ABSENT = {"lnkclob": ["while", "do {"], "ldlat": ["* 2"], **{name: ["func_0x"] for name in ("lguard", "lguard0", "lafter")}, "lnewfn": ["lnewfn_h("], "cpyretp": ["return param_1 + 1;"], "a3arg": ["a3arg_h(7"], "mjoinf": ["+ 9"], "mjoinx": ["+ 9"], "mjoinj": ["+ 9"],
           **{name: ["return iVar1 + 7;"] for name in ("cpyclob", "cpyclobs", "cpybdec", "cpydeep", "cpyunk", "cpytwo")}}
 # Labels declared as functions too, as a symbol table or a seed list would, and what the C of the

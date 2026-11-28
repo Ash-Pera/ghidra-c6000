@@ -375,6 +375,27 @@ comparison copy.
 | data pointer | B14 |
 | callee-saved | A10–A15, B10–B15 |
 
+### Argument registers
+
+Without a prototype the decompiler guesses a callee's arguments from what each caller
+happens to write, so a call can lose an argument the callee reads only in a delay slot, in
+a callee of its own, or before a load lands. `C6000ArgumentAnalyzer` (`C6000 Argument
+Registers`, on by default) gives each function whose signature is still the default one
+parameter per argument register up to the last one its code uses, 8 bytes where the odd
+register of the slot is used too; the return stays undefined. A signature from a user, an
+importer or another analyzer is left alone, and so is a function the analysis cannot
+follow (an unknown register branch, undecodable code, an instruction without a phase
+model such as `MPYI`, or such a callee).
+
+`C6000CalleeReads` finds the registers under the exact pipeline, with the phases
+`C6000PipelineCompiler.describe` gives the schedules: a source is read at E1 (E2..E4 for
+the multicycle reads) and a write kills a later read only from its landing (SPRUFE8B 3.5,
+4.2). Paths follow the hardware: a branch lands six cycles after issue, every unknown
+predicate is forked on, a landing on a function entry is a call that resumes at `B3`. A
+register counts only where its value reaches a read other than a spill (`STW`, or `STDW`
+of a pair) to a known frame slot or a copy, so a saved and restored `A10` is not an argument; a frame address
+that escapes makes every spill count.
+
 ## Function ID
 
 `tools/gen_fid.py` builds a Function ID database from a TI run-time library. The
